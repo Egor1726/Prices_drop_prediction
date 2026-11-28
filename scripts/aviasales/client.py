@@ -301,3 +301,32 @@ def push_observations_to_backend(
             failed += 1
 
     return sent, failed
+
+
+def fetch_active_routes_from_backend(
+    backend_url: str,
+    internal_api_key: str,
+    timeout_seconds: float = 5.0,
+) -> tuple[list[RouteSpec], dict[str, int]]:
+    """Fetch active tracked routes and their route_id map from Go backend `/api/v1/internal/routes`."""
+    endpoint = backend_url.rstrip("/") + "/api/v1/internal/routes"
+    req = urllib.request.Request(
+        endpoint,
+        headers={
+            "Accept": "application/json",
+            "X-Internal-API-Key": internal_api_key,
+        },
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+
+    routes: list[RouteSpec] = []
+    route_map: dict[str, int] = {}
+    for item in payload.get("routes") or []:
+        if not isinstance(item, dict):
+            continue
+        spec = RouteSpec(origin=str(item["origin"]), destination=str(item["destination"]))
+        routes.append(spec)
+        route_map[spec.label()] = int(item["route_id"])
+    return routes, route_map
