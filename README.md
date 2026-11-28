@@ -18,6 +18,7 @@
 ### Запуск в Docker
 
 ```bash
+cd backend
 cp .env.example .env
 docker compose up --build -d
 ```
@@ -31,5 +32,6 @@ curl http://localhost:8080/readyz
 ### Локальный запуск тестов
 
 ```bash
+cd backend
 go test -v -race ./...
 ```
