@@ -1,0 +1,43 @@
+services:
+  collector:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: pdp_collector
+    restart: unless-stopped
+    environment:
+      AVIASALES_API_TOKEN: ${AVIASALES_API_TOKEN:?AVIASALES_API_TOKEN is required}
+      AVIASALES_BASE_URL: ${AVIASALES_BASE_URL:-https://api.travelpayouts.com}
+      AVIASALES_ROUTES: ${AVIASALES_ROUTES:-LED:MOW,SVO:AER}
+      AUTO_DISCOVER_ROUTES: ${AUTO_DISCOVER_ROUTES:-true}
+      BACKEND_URL: ${BACKEND_URL:-http://host.docker.internal:8080}
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-}
+      ROUTE_MAP: ${ROUTE_MAP:-}
+      POLL_INTERVAL: ${POLL_INTERVAL:-3h}
+      AVIASALES_MONTHS: ${AVIASALES_MONTHS:-3}
+      AVIASALES_CURRENCY: ${AVIASALES_CURRENCY:-rub}
+      AVIASALES_ONE_WAY: ${AVIASALES_ONE_WAY:-true}
+      AVIASALES_LIMIT: ${AVIASALES_LIMIT:-1000}
+      AVIASALES_MAX_ROUTES: ${AVIASALES_MAX_ROUTES:-5}
+      REQUEST_PAUSE_SECONDS: ${REQUEST_PAUSE_SECONDS:-0.25}
+      OUTPUT_JSONL_PATH: ${OUTPUT_JSONL_PATH:-/data/price_observations.jsonl}
+      OUTPUT_CSV_PATH: ${OUTPUT_CSV_PATH:-/data/observations.csv}
+      CSV_DEDUPE_MODE: ${CSV_DEDUPE_MODE:-min_price}
+      CSV_ONLY_ACTUAL: ${CSV_ONLY_ACTUAL:-true}
+      CSV_MIN_DAYS_TO_DEPARTURE: ${CSV_MIN_DAYS_TO_DEPARTURE:-0}
+      CSV_MAX_DAYS_TO_DEPARTURE: ${CSV_MAX_DAYS_TO_DEPARTURE:-60}
+      RUN_ONCE: ${RUN_ONCE:-false}
+    volumes:
+      - collector_data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=16m
+
+volumes:
+  collector_data:
