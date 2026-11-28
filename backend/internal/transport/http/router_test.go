@@ -632,7 +632,18 @@ func TestFullMVPFlowAndMVPLimit(t *testing.T) {
 
 	firstRouteIDStr := fmt.Sprintf("%d", firstRouteID)
 
-	// 5. Internal scraper snapshot + ML prediction ingestion
+	// 5. End users cannot inject price snapshots directly; only internal scraper endpoint accepts them
+	res = doReq(t, router, http.MethodPost, "/api/v1/tickets/"+firstRouteIDStr+"/snapshots", map[string]any{
+		"depart_date": "2027-01-15",
+		"stops":       0,
+		"price":       1.0,
+		"currency":    "RUB",
+	}, authHeader)
+	if res.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on public snapshot endpoint, got %d", res.Code)
+	}
+
+	// Internal scraper snapshot + ML prediction ingestion
 	res = doReq(t, router, http.MethodPost, "/api/v1/internal/snapshots", map[string]any{
 		"route_id":      firstRouteID,
 		"depart_date":   "2027-01-15",

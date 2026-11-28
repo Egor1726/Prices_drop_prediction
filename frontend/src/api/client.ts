@@ -3,7 +3,6 @@ import type {
   AlertStatus,
   AuthTokens,
   Prediction,
-  PriceSnapshot,
   TicketDetails,
   TicketsListResponse,
   TrackedRoute,
@@ -191,24 +190,6 @@ export const apiClient = {
   refreshPrediction(routeId: number) {
     return request<{ prediction: Prediction }>(`/api/v1/tickets/${routeId}/prediction/refresh`, {
       method: 'POST',
-    });
-  },
-
-  addSnapshot(
-    routeId: number,
-    payload: {
-      depart_date: string;
-      stops: number;
-      price: number;
-      currency: string;
-      airline?: string;
-      flight_number?: string;
-      source?: string;
-    },
-  ) {
-    return request<{ snapshot: PriceSnapshot }>(`/api/v1/tickets/${routeId}/snapshots`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
     });
   },
 

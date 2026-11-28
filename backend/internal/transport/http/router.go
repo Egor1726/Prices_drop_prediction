@@ -78,7 +78,6 @@ func NewRouter(deps RouterDeps) (*gin.Engine, error) {
 				tickets.GET("/:id", deps.Tickets.GetByID)
 				tickets.DELETE("/:id", deps.Tickets.Delete)
 				tickets.POST("/:id/prediction/refresh", deps.Tickets.RefreshPrediction)
-				tickets.POST("/:id/snapshots", deps.Tickets.AddSnapshot)
 			}
 
 			alerts := protected.Group("/alerts")

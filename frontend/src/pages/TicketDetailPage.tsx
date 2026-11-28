@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, ExternalLink, Plus, RefreshCw } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ExternalLink, RefreshCw } from 'lucide-react';
 import { ApiError, apiClient } from '../api/client';
 import { PriceHistoryChart } from '../components/PriceHistoryChart';
 import { ProbabilityBadge } from '../components/ProbabilityBadge';
@@ -23,17 +22,6 @@ export function TicketDetailPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-
-  const [departDate, setDepartDate] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 30);
-    return d.toISOString().slice(0, 10);
-  });
-  const [price, setPrice] = useState('9500');
-  const [currency, setCurrency] = useState('RUB');
-  const [stops, setStops] = useState('0');
-  const [airline, setAirline] = useState('');
-  const [savingSnap, setSavingSnap] = useState(false);
 
   const loadDetails = useCallback(async () => {
     if (!Number.isInteger(routeId) || routeId <= 0) {
@@ -68,35 +56,6 @@ export function TicketDetailPage() {
       setError(err instanceof ApiError ? err.message : 'ML-сервис временно недоступен');
     } finally {
       setRefreshing(false);
-    }
-  };
-
-  const handleAddSnapshot = async (e: FormEvent) => {
-    e.preventDefault();
-    const numericPrice = Number(price);
-    const numericStops = Number(stops);
-    if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
-      setError('Цена должна быть положительным числом');
-      return;
-    }
-    setSavingSnap(true);
-    setError('');
-    setNotice('');
-    try {
-      await apiClient.addSnapshot(routeId, {
-        depart_date: departDate,
-        stops: numericStops,
-        price: numericPrice,
-        currency: currency.toUpperCase(),
-        airline: airline.trim() || undefined,
-        source: 'manual',
-      });
-      setNotice('Снимок цены сохранён');
-      await loadDetails();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Не удалось сохранить снимок цены');
-    } finally {
-      setSavingSnap(false);
     }
   };
 
@@ -148,107 +107,34 @@ export function TicketDetailPage() {
       {error && <div className="alert-banner alert-error">{error}</div>}
       {notice && <div className="alert-banner alert-success">{notice}</div>}
 
-      <div className="grid-2" style={{ marginBottom: '1.25rem' }}>
-        <section className="card">
-          <h2 style={{ margin: '0 0 0.85rem', fontSize: '1.05rem' }}>Прогноз ML-модели</h2>
-          <div style={{ marginBottom: '0.85rem' }}>
-            <ProbabilityBadge prediction={latest_prediction} />
+      <section className="card" style={{ marginBottom: '1.25rem' }}>
+        <h2 style={{ margin: '0 0 0.85rem', fontSize: '1.05rem' }}>Прогноз ML-модели</h2>
+        <div style={{ marginBottom: '0.85rem' }}>
+          <ProbabilityBadge prediction={latest_prediction} />
+        </div>
+        {latest_prediction ? (
+          <div className="form-row">
+            <div>
+              <span className="muted">Вероятность падения: </span>
+              <strong>{formatProbability(latest_prediction.p_drop)}</strong>
+            </div>
+            <div>
+              <span className="muted">Горизонт анализа: </span>
+              <strong>{latest_prediction.horizon_days} дней</strong>
+            </div>
+            <div>
+              <span className="muted">Модель: </span>
+              <strong>{latest_prediction.model_name || `ID ${latest_prediction.model_id}`}</strong>
+            </div>
+            <div>
+              <span className="muted">Обновлено: </span>
+              <span>{formatDateTime(latest_prediction.predicted_at)}</span>
+            </div>
           </div>
-          {latest_prediction ? (
-            <div className="form-grid" style={{ gap: '0.4rem' }}>
-              <div>
-                <span className="muted">Вероятность падения: </span>
-                <strong>{formatProbability(latest_prediction.p_drop)}</strong>
-              </div>
-              <div>
-                <span className="muted">Горизонт анализа: </span>
-                <strong>{latest_prediction.horizon_days} дней</strong>
-              </div>
-              <div>
-                <span className="muted">Модель: </span>
-                <strong>{latest_prediction.model_name || `ID ${latest_prediction.model_id}`}</strong>
-              </div>
-              <div>
-                <span className="muted">Обновлено: </span>
-                <span>{formatDateTime(latest_prediction.predicted_at)}</span>
-              </div>
-            </div>
-          ) : (
-            <p className="muted">Прогноз ещё не вычислен. Нажмите «Запросить прогноз ML».</p>
-          )}
-        </section>
-
-        <section className="card">
-          <h2 style={{ margin: '0 0 0.85rem', fontSize: '1.05rem' }}>Добавить наблюдение цены</h2>
-          <form className="form-grid" onSubmit={handleAddSnapshot}>
-            <div className="form-row">
-              <div className="field">
-                <label htmlFor="snap-depart">Дата вылета</label>
-                <input
-                  id="snap-depart"
-                  className="input"
-                  type="date"
-                  required
-                  value={departDate}
-                  onChange={(e) => setDepartDate(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="snap-price">Цена</label>
-                <input
-                  id="snap-price"
-                  className="input"
-                  type="number"
-                  min="1"
-                  step="0.01"
-                  required
-                  value={price}
-                  onChange={(e) => setPrice(e.target.value)}
-                />
-              </div>
-            </div>
-            <div className="form-row">
-              <div className="field">
-                <label htmlFor="snap-currency">Валюта</label>
-                <input
-                  id="snap-currency"
-                  className="input"
-                  maxLength={3}
-                  required
-                  value={currency}
-                  onChange={(e) => setCurrency(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="snap-stops">Пересадки</label>
-                <input
-                  id="snap-stops"
-                  className="input"
-                  type="number"
-                  min="0"
-                  max="5"
-                  value={stops}
-                  onChange={(e) => setStops(e.target.value)}
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="snap-airline">Авиакомпания</label>
-                <input
-                  id="snap-airline"
-                  className="input"
-                  placeholder="Aeroflot"
-                  value={airline}
-                  onChange={(e) => setAirline(e.target.value)}
-                />
-              </div>
-            </div>
-            <button type="submit" className="btn btn-secondary" disabled={savingSnap}>
-              <Plus size={15} />
-              <span>{savingSnap ? 'Сохранение...' : 'Записать цену'}</span>
-            </button>
-          </form>
-        </section>
-      </div>
+        ) : (
+          <p className="muted">Прогноз ещё не вычислен. Нажмите «Запросить прогноз ML».</p>
+        )}
+      </section>
 
       <section className="card" style={{ marginBottom: '1.25rem' }}>
         <h2 style={{ margin: '0 0 0.85rem', fontSize: '1.05rem' }}>Динамика цен (до 60 записей)</h2>
@@ -258,7 +144,7 @@ export function TicketDetailPage() {
       <section className="card">
         <h2 style={{ margin: '0 0 0.85rem', fontSize: '1.05rem' }}>Актуальные предложения по датам вылета</h2>
         {latest_prices.length === 0 ? (
-          <p className="muted">Пока нет актуальных ценовых предложений.</p>
+          <p className="muted">Пока нет актуальных ценовых предложений от сборщика цен.</p>
         ) : (
           <div className="table-wrap">
             <table>

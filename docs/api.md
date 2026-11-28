@@ -26,7 +26,6 @@
 - `GET /api/v1/tickets/:id?depart_date=YYYY-MM-DD&stops=0&history_limit=60` — карточка маршрута (`route_id` — целое число), массив `latest_prices`, последний прогноз `latest_prediction` и история `price_history` из `price_snapshot`.
 - `DELETE /api/v1/tickets/:id` — деактивировать маршрут (`is_active = false`, освобождает слот из 5).
 - `POST /api/v1/tickets/:id/prediction/refresh` — запросить свежий прогноз у Python ML-сервиса и записать в `predictions_log`.
-- `POST /api/v1/tickets/:id/snapshots` — добавить снимок цены `{depart_date, return_date?, stops, price, currency, market?, airline?, flight_number?, departure_at?, duration_min?, link?, source?}` в `price_snapshot` и обновить `latest_price`.
 
 ## Alerts / Watchlist (`/api/v1/alerts` — уточнение блока `??`)
 - `GET /api/v1/alerts` — список подписок пользователя с флагом `triggered` и `trigger_reason` (`target_price_reached` или `predicted_drop_probability_met`).

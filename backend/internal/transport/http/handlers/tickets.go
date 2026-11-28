@@ -3,7 +3,6 @@ package handlers
 import (
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/KiRy6A/Prices_drop_prediction/internal/service"
 	"github.com/gin-gonic/gin"
@@ -20,21 +19,6 @@ func NewTicketsHandler(tickets *service.TicketService) *TicketsHandler {
 type createRouteRequest struct {
 	Origin      string `json:"origin"`
 	Destination string `json:"destination"`
-}
-
-type addSnapshotRequest struct {
-	DepartDate   string     `json:"depart_date"`
-	ReturnDate   *string    `json:"return_date"`
-	Stops        int16      `json:"stops"`
-	Price        float64    `json:"price"`
-	Currency     string     `json:"currency"`
-	Market       string     `json:"market"`
-	Airline      string     `json:"airline"`
-	FlightNumber string     `json:"flight_number"`
-	DepartureAt  *time.Time `json:"departure_at"`
-	DurationMin  *int       `json:"duration_min"`
-	Link         string     `json:"link"`
-	Source       string     `json:"source"`
 }
 
 func (h *TicketsHandler) ListAirports(c *gin.Context) {
@@ -131,35 +115,4 @@ func (h *TicketsHandler) RefreshPrediction(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"prediction": pred})
-}
-
-func (h *TicketsHandler) AddSnapshot(c *gin.Context) {
-	routeID, ok := parsePositiveIntParam(c, "id")
-	if !ok {
-		return
-	}
-	var req addSnapshotRequest
-	if !bindStrictJSON(c, &req) {
-		return
-	}
-	snap, err := h.tickets.RecordPriceSnapshot(c.Request.Context(), service.RecordSnapshotInput{
-		RouteID:      routeID,
-		DepartDate:   req.DepartDate,
-		ReturnDate:   req.ReturnDate,
-		Stops:        req.Stops,
-		Price:        req.Price,
-		Currency:     req.Currency,
-		Market:       req.Market,
-		Airline:      req.Airline,
-		FlightNumber: req.FlightNumber,
-		DepartureAt:  req.DepartureAt,
-		DurationMin:  req.DurationMin,
-		Link:         req.Link,
-		Source:       req.Source,
-	})
-	if err != nil {
-		respondDomainError(c, err)
-		return
-	}
-	c.JSON(http.StatusCreated, gin.H{"snapshot": snap})
 }
