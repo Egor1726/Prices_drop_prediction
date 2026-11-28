@@ -33,5 +33,6 @@
 - `DELETE /api/v1/alerts/:route_id` — удалить подписку.
 
 ## Internal ML / Scraper (`/api/v1/internal`, заголовок `X-Internal-API-Key`)
+- `GET /api/v1/internal/routes` — список активных маршрутов (`tracked_route`, <= 5) для автообнаружения сборщиком цен.
 - `POST /api/v1/internal/predictions` — загрузка прогноза от Python ML-модели `{route_id, depart_date, stops, price_now, horizon_days?, p_drop, model_name?}` в `predictions_log`.
 - `POST /api/v1/internal/snapshots` — загрузка снимка цены от скрапера `{route_id, depart_date, return_date?, stops, price, currency, market?, airline?, flight_number?, departure_at?, duration_min?, link?, source?}`.

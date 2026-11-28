@@ -91,6 +91,7 @@ func NewRouter(deps RouterDeps) (*gin.Engine, error) {
 		internal := v1.Group("/internal")
 		internal.Use(apiLimiter.Middleware(), middleware.RequireInternalAPIKey(deps.Config.InternalAPIKey))
 		{
+			internal.GET("/routes", deps.InternalML.ListActiveRoutes)
 			internal.POST("/predictions", deps.InternalML.IngestPrediction)
 			internal.POST("/snapshots", deps.InternalML.IngestSnapshot)
 		}

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/KiRy6A/Prices_drop_prediction/internal/domain"
 	"github.com/KiRy6A/Prices_drop_prediction/internal/service"
 	"github.com/gin-gonic/gin"
 )
@@ -102,4 +103,20 @@ func (h *InternalMLHandler) IngestSnapshot(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"snapshot": snap})
+}
+
+func (h *InternalMLHandler) ListActiveRoutes(c *gin.Context) {
+	items, err := h.tickets.ListTickets(c.Request.Context())
+	if err != nil {
+		respondDomainError(c, err)
+		return
+	}
+	routes := make([]domain.TrackedRoute, 0, len(items))
+	for _, item := range items {
+		routes = append(routes, item.Route)
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"routes": routes,
+		"count":  len(routes),
+	})
 }

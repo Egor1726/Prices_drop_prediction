@@ -643,6 +643,16 @@ func TestFullMVPFlowAndMVPLimit(t *testing.T) {
 		t.Fatalf("expected 404 on public snapshot endpoint, got %d", res.Code)
 	}
 
+	// Internal active routes listing for collector auto-discovery
+	res = doReq(t, router, http.MethodGet, "/api/v1/internal/routes", nil, map[string]string{"X-Internal-API-Key": "wrong-key"})
+	if res.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on wrong internal api key for /internal/routes, got %d", res.Code)
+	}
+	res = doReq(t, router, http.MethodGet, "/api/v1/internal/routes", nil, map[string]string{"X-Internal-API-Key": "internal-secret-key-24chars"})
+	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"count":5`) {
+		t.Fatalf("expected 200 with 5 active routes, got %d: %s", res.Code, res.Body.String())
+	}
+
 	// Internal scraper snapshot + ML prediction ingestion
 	res = doReq(t, router, http.MethodPost, "/api/v1/internal/snapshots", map[string]any{
 		"route_id":      firstRouteID,
