@@ -21,6 +21,10 @@ type createRouteRequest struct {
 	Destination string `json:"destination"`
 }
 
+type refreshPredictionRequest struct {
+	HorizonDays int `json:"horizon_days"`
+}
+
 func (h *TicketsHandler) ListAirports(c *gin.Context) {
 	airports, err := h.tickets.ListAirports(c.Request.Context())
 	if err != nil {
@@ -84,7 +88,17 @@ func (h *TicketsHandler) GetByID(c *gin.Context) {
 		stops = &v
 	}
 
-	details, err := h.tickets.GetTicketDetails(c.Request.Context(), routeID, c.Query("depart_date"), stops, historyLimit)
+	var horizonDays *int
+	if raw := c.Query("horizon_days"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 365 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid horizon_days query param"})
+			return
+		}
+		horizonDays = &parsed
+	}
+
+	details, err := h.tickets.GetTicketDetails(c.Request.Context(), routeID, c.Query("depart_date"), stops, horizonDays, historyLimit)
 	if err != nil {
 		respondDomainError(c, err)
 		return
@@ -109,7 +123,22 @@ func (h *TicketsHandler) RefreshPrediction(c *gin.Context) {
 	if !ok {
 		return
 	}
-	pred, err := h.tickets.RefreshPrediction(c.Request.Context(), routeID)
+	var req refreshPredictionRequest
+	if !bindOptionalStrictJSON(c, &req) {
+		return
+	}
+	horizonDays := req.HorizonDays
+	if horizonDays == 0 {
+		if raw := c.Query("horizon_days"); raw != "" {
+			parsed, err := strconv.Atoi(raw)
+			if err != nil || parsed < 1 || parsed > 365 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid horizon_days query param"})
+				return
+			}
+			horizonDays = parsed
+		}
+	}
+	pred, err := h.tickets.RefreshPrediction(c.Request.Context(), routeID, horizonDays)
 	if err != nil {
 		respondDomainError(c, err)
 		return

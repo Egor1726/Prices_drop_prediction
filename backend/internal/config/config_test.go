@@ -56,4 +56,16 @@ func TestConfigValidate(t *testing.T) {
 			t.Fatalf("expected valid production config, got: %v", err)
 		}
 	})
+
+	t.Run("validates default horizon days bounds", func(t *testing.T) {
+		cfg := validBaseConfig()
+		cfg.DefaultHorizonDays = 7
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("expected valid 7-day horizon, got: %v", err)
+		}
+		cfg.DefaultHorizonDays = 400
+		if err := cfg.Validate(); err == nil {
+			t.Fatal("expected error for DefaultHorizonDays > 365")
+		}
+	})
 }

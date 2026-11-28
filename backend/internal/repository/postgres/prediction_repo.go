@@ -116,18 +116,19 @@ func (r *PredictionRepo) Create(ctx context.Context, pred domain.Prediction) (do
 	return out, nil
 }
 
-func (r *PredictionRepo) GetLatestByRouteID(ctx context.Context, routeID int) (domain.Prediction, error) {
+func (r *PredictionRepo) GetLatestByRouteID(ctx context.Context, routeID int, horizonDays *int) (domain.Prediction, error) {
 	const query = `
 		SELECT p.prediction_id, p.predicted_at, p.model_id, mv.name, p.observed_date,
 		       p.route_id, p.depart_date, p.stops, p.price_now::double precision, p.horizon_days, p.p_drop::double precision
 		FROM predictions_log p
 		JOIN model_version mv ON mv.model_id = p.model_id
 		WHERE p.route_id = $1
+		  AND ($2::int IS NULL OR p.horizon_days = $2::int)
 		ORDER BY p.predicted_at DESC
 		LIMIT 1`
 
 	var out domain.Prediction
-	err := r.pool.QueryRow(ctx, query, routeID).Scan(
+	err := r.pool.QueryRow(ctx, query, routeID, horizonDays).Scan(
 		&out.PredictionID, &out.PredictedAt, &out.ModelID, &out.ModelName, &out.ObservedDate,
 		&out.RouteID, &out.DepartDate, &out.Stops, &out.PriceNow, &out.HorizonDays, &out.PDrop,
 	)

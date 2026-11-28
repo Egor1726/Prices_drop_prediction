@@ -177,8 +177,12 @@ export const apiClient = {
     });
   },
 
-  getTicketDetails(routeId: number, historyLimit = 60) {
-    return request<TicketDetails>(`/api/v1/tickets/${routeId}?history_limit=${historyLimit}`);
+  getTicketDetails(routeId: number, historyLimit = 60, horizonDays?: number) {
+    const params = new URLSearchParams({ history_limit: String(historyLimit) });
+    if (horizonDays !== undefined && horizonDays > 0) {
+      params.set('horizon_days', String(horizonDays));
+    }
+    return request<TicketDetails>(`/api/v1/tickets/${routeId}?${params.toString()}`);
   },
 
   deleteRoute(routeId: number) {
@@ -187,9 +191,10 @@ export const apiClient = {
     });
   },
 
-  refreshPrediction(routeId: number) {
+  refreshPrediction(routeId: number, horizonDays = 60) {
     return request<{ prediction: Prediction }>(`/api/v1/tickets/${routeId}/prediction/refresh`, {
       method: 'POST',
+      body: JSON.stringify({ horizon_days: horizonDays }),
     });
   },
 

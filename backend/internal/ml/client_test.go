@@ -49,7 +49,7 @@ func TestHTTPClientPredict(t *testing.T) {
 		defer srv.Close()
 
 		client := NewHTTPClient(srv.URL, "secret-key", 2*time.Second)
-		pred, err := client.Predict(context.Background(), route, latest, nil)
+		pred, err := client.Predict(context.Background(), route, latest, nil, 7)
 		if err != nil {
 			t.Fatalf("expected prediction after retry, got: %v", err)
 		}
@@ -63,7 +63,7 @@ func TestHTTPClientPredict(t *testing.T) {
 
 	t.Run("returns ErrMLUnavailable when baseURL empty", func(t *testing.T) {
 		client := NewHTTPClient("", "", time.Second)
-		_, err := client.Predict(context.Background(), route, latest, nil)
+		_, err := client.Predict(context.Background(), route, latest, nil, 60)
 		if !errors.Is(err, domain.ErrMLUnavailable) {
 			t.Fatalf("expected ErrMLUnavailable, got %v", err)
 		}

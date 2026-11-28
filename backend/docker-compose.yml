@@ -35,6 +35,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-change-in-production-32chars}
       INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-ml-api-key-24chars}
       ML_SERVICE_URL: ${ML_SERVICE_URL:-}
+      DEFAULT_HORIZON_DAYS: ${DEFAULT_HORIZON_DAYS:-60}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:5173}
       MAX_ANALYZED_FLIGHTS: ${MAX_ANALYZED_FLIGHTS:-5}
     security_opt:

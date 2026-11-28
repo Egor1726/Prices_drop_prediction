@@ -80,6 +80,7 @@ curl http://localhost:3000/healthz
 | `ALLOWED_ORIGINS` | Нет | `http://localhost:3000,http://localhost:5173` | Белый список CORS через запятую |
 | `ML_SERVICE_URL` | Для Pull ML | `""` | URL Python ML-сервиса (например, `http://host.docker.internal:8000`) |
 | `ML_REQUEST_TIMEOUT` | Нет | `5s` | Таймаут HTTP-запроса к ML-сервису |
+| `DEFAULT_HORIZON_DAYS` | Нет | `60` | Период прогноза по умолчанию в днях (`1..365`), если клиент не передал `horizon_days` |
 | `MAX_ANALYZED_FLIGHTS` | Нет | `5` | Лимит активных маршрутов в MVP (допустимо `1..5`) |
 | `ACCESS_TOKEN_TTL` | Нет | `15m` | Время жизни JWT access-токена |
 | `REFRESH_TOKEN_TTL` | Нет | `168h` (`7*24h`) | Время жизни refresh-токена |

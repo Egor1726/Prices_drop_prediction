@@ -38,7 +38,7 @@ type PredictionRepository interface {
 	EnsureModelVersion(ctx context.Context, name string, horizonDays int) (ModelVersion, error)
 	GetProductionModel(ctx context.Context) (ModelVersion, error)
 	Create(ctx context.Context, pred Prediction) (Prediction, error)
-	GetLatestByRouteID(ctx context.Context, routeID int) (Prediction, error)
+	GetLatestByRouteID(ctx context.Context, routeID int, horizonDays *int) (Prediction, error)
 }
 
 type AlertRepository interface {
@@ -52,5 +52,5 @@ type HealthChecker interface {
 }
 
 type MLClient interface {
-	Predict(ctx context.Context, route TrackedRoute, latest *LatestPrice, history []PriceSnapshot) (Prediction, error)
+	Predict(ctx context.Context, route TrackedRoute, latest *LatestPrice, history []PriceSnapshot, horizonDays int) (Prediction, error)
 }

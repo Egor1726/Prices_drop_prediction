@@ -344,14 +344,16 @@ func (a predRepoAdapter) Create(_ context.Context, p domain.Prediction) (domain.
 	return p, nil
 }
 
-func (a predRepoAdapter) GetLatestByRouteID(_ context.Context, routeID int) (domain.Prediction, error) {
+func (a predRepoAdapter) GetLatestByRouteID(_ context.Context, routeID int, horizonDays *int) (domain.Prediction, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	preds := a.predictions[routeID]
-	if len(preds) == 0 {
-		return domain.Prediction{}, domain.ErrNotFound
+	for i := len(preds) - 1; i >= 0; i-- {
+		if horizonDays == nil || preds[i].HorizonDays == *horizonDays {
+			return preds[i], nil
+		}
 	}
-	return preds[len(preds)-1], nil
+	return domain.Prediction{}, domain.ErrNotFound
 }
 
 type alertRepoAdapter struct{ *memStore }
@@ -414,7 +416,7 @@ func (a alertRepoAdapter) DeleteByUserAndRoute(_ context.Context, userID uuid.UU
 
 type mlAdapter struct{ *memStore }
 
-func (a mlAdapter) Predict(_ context.Context, route domain.TrackedRoute, latest *domain.LatestPrice, _ []domain.PriceSnapshot) (domain.Prediction, error) {
+func (a mlAdapter) Predict(_ context.Context, route domain.TrackedRoute, latest *domain.LatestPrice, _ []domain.PriceSnapshot, horizonDays int) (domain.Prediction, error) {
 	if a.mlErr != nil {
 		return domain.Prediction{}, a.mlErr
 	}
@@ -422,6 +424,9 @@ func (a mlAdapter) Predict(_ context.Context, route domain.TrackedRoute, latest 
 	p.RouteID = route.RouteID
 	p.PredictedAt = time.Now().UTC()
 	p.ObservedDate = time.Now().UTC()
+	if horizonDays > 0 {
+		p.HorizonDays = horizonDays
+	}
 	if latest != nil {
 		p.DepartDate = latest.DepartDate
 		p.Stops = latest.Stops
@@ -714,14 +719,30 @@ func TestFullMVPFlowAndMVPLimit(t *testing.T) {
 		t.Fatalf("expected 1 triggered alert, got %+v", alertsResp.Alerts)
 	}
 
-	// 7. Refresh prediction via ML client & check ticket details
+	// 7. Refresh prediction via ML client (default 60d & custom 7d) & check ticket details
 	res = doReq(t, router, http.MethodPost, "/api/v1/tickets/"+firstRouteIDStr+"/prediction/refresh", nil, authHeader)
 	if res.Code != http.StatusOK {
 		t.Fatalf("expected 200 on prediction refresh, got %d: %s", res.Code, res.Body.String())
 	}
-	res = doReq(t, router, http.MethodGet, "/api/v1/tickets/"+firstRouteIDStr, nil, authHeader)
-	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), "v1-test") {
-		t.Fatalf("expected ticket details with prediction, got %d: %s", res.Code, res.Body.String())
+	res = doReq(t, router, http.MethodPost, "/api/v1/tickets/"+firstRouteIDStr+"/prediction/refresh", map[string]any{
+		"horizon_days": 7,
+	}, authHeader)
+	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"horizon_days":7`) {
+		t.Fatalf("expected 200 with horizon_days=7, got %d: %s", res.Code, res.Body.String())
+	}
+	res = doReq(t, router, http.MethodPost, "/api/v1/tickets/"+firstRouteIDStr+"/prediction/refresh", map[string]any{
+		"horizon_days": 400,
+	}, authHeader)
+	if res.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on out-of-range horizon_days, got %d", res.Code)
+	}
+	res = doReq(t, router, http.MethodGet, "/api/v1/tickets/"+firstRouteIDStr+"?horizon_days=60", nil, authHeader)
+	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"horizon_days":60`) {
+		t.Fatalf("expected ticket details with 60d prediction, got %d: %s", res.Code, res.Body.String())
+	}
+	res = doReq(t, router, http.MethodGet, "/api/v1/tickets/"+firstRouteIDStr+"?horizon_days=7", nil, authHeader)
+	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"horizon_days":7`) {
+		t.Fatalf("expected ticket details with 7d prediction, got %d: %s", res.Code, res.Body.String())
 	}
 }
 

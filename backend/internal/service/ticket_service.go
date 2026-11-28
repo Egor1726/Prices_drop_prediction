@@ -57,6 +57,7 @@ type TicketService struct {
 	predictions        domain.PredictionRepository
 	mlClient           domain.MLClient
 	maxAnalyzedFlights int
+	defaultHorizonDays int
 }
 
 func NewTicketService(
@@ -64,12 +65,18 @@ func NewTicketService(
 	predictions domain.PredictionRepository,
 	mlClient domain.MLClient,
 	maxAnalyzedFlights int,
+	defaultHorizonDays ...int,
 ) *TicketService {
+	horizon := 60
+	if len(defaultHorizonDays) > 0 && defaultHorizonDays[0] > 0 {
+		horizon = defaultHorizonDays[0]
+	}
 	return &TicketService{
 		routes:             routes,
 		predictions:        predictions,
 		mlClient:           mlClient,
 		maxAnalyzedFlights: maxAnalyzedFlights,
+		defaultHorizonDays: horizon,
 	}
 }
 
@@ -125,9 +132,12 @@ func (s *TicketService) ListTickets(ctx context.Context) ([]domain.TicketOvervie
 	return items, nil
 }
 
-func (s *TicketService) GetTicketDetails(ctx context.Context, routeID int, departDateStr string, stops *int16, historyLimit int) (TicketDetails, error) {
+func (s *TicketService) GetTicketDetails(ctx context.Context, routeID int, departDateStr string, stops *int16, horizonDays *int, historyLimit int) (TicketDetails, error) {
 	if historyLimit <= 0 || historyLimit > 180 {
 		historyLimit = 60
+	}
+	if horizonDays != nil && (*horizonDays < 1 || *horizonDays > 365) {
+		return TicketDetails{}, fmt.Errorf("%w: horizon_days must be between 1 and 365", domain.ErrValidation)
 	}
 	route, err := s.routes.GetByID(ctx, routeID)
 	if err != nil {
@@ -152,7 +162,7 @@ func (s *TicketService) GetTicketDetails(ctx context.Context, routeID int, depar
 	}
 
 	var latestPred *domain.Prediction
-	pred, err := s.predictions.GetLatestByRouteID(ctx, routeID)
+	pred, err := s.predictions.GetLatestByRouteID(ctx, routeID, horizonDays)
 	if err == nil {
 		latestPred = &pred
 	} else if !errors.Is(err, domain.ErrNotFound) {
@@ -179,7 +189,14 @@ func (s *TicketService) DeactivateRoute(ctx context.Context, routeID int) error 
 	return s.routes.Deactivate(ctx, routeID)
 }
 
-func (s *TicketService) RefreshPrediction(ctx context.Context, routeID int) (domain.Prediction, error) {
+func (s *TicketService) RefreshPrediction(ctx context.Context, routeID int, horizonDays int) (domain.Prediction, error) {
+	if horizonDays == 0 {
+		horizonDays = s.defaultHorizonDays
+	}
+	if horizonDays < 1 || horizonDays > 365 {
+		return domain.Prediction{}, fmt.Errorf("%w: horizon_days must be between 1 and 365", domain.ErrValidation)
+	}
+
 	route, err := s.routes.GetByID(ctx, routeID)
 	if err != nil {
 		return domain.Prediction{}, err
@@ -202,7 +219,7 @@ func (s *TicketService) RefreshPrediction(ctx context.Context, routeID int) (dom
 		return domain.Prediction{}, err
 	}
 
-	pred, err := s.mlClient.Predict(ctx, route, latest, history)
+	pred, err := s.mlClient.Predict(ctx, route, latest, history, horizonDays)
 	if err != nil {
 		return domain.Prediction{}, err
 	}

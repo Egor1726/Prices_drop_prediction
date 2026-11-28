@@ -34,6 +34,7 @@ type Config struct {
 	InternalAPIKey      string
 	MLServiceURL        string
 	MLRequestTimeout    time.Duration
+	DefaultHorizonDays  int
 	MaxAnalyzedFlights  int
 	AuthRateLimitRPS    float64
 	AuthRateLimitBurst  int
@@ -67,6 +68,7 @@ func Load() (Config, error) {
 		InternalAPIKey:      os.Getenv("INTERNAL_API_KEY"),
 		MLServiceURL:        strings.TrimRight(os.Getenv("ML_SERVICE_URL"), "/"),
 		MLRequestTimeout:    getEnvDuration("ML_REQUEST_TIMEOUT", 5*time.Second),
+		DefaultHorizonDays:  getEnvInt("DEFAULT_HORIZON_DAYS", 60),
 		MaxAnalyzedFlights:  getEnvInt("MAX_ANALYZED_FLIGHTS", 5),
 		AuthRateLimitRPS:    getEnvFloat("AUTH_RATE_LIMIT_RPS", 1.0),
 		AuthRateLimitBurst:  getEnvInt("AUTH_RATE_LIMIT_BURST", 10),
@@ -96,6 +98,9 @@ func (c Config) Validate() error {
 	}
 	if c.MaxAnalyzedFlights < 1 || c.MaxAnalyzedFlights > 5 {
 		return fmt.Errorf("MAX_ANALYZED_FLIGHTS must be between 1 and 5 in MVP, got %d", c.MaxAnalyzedFlights)
+	}
+	if c.DefaultHorizonDays != 0 && (c.DefaultHorizonDays < 1 || c.DefaultHorizonDays > 365) {
+		return fmt.Errorf("DEFAULT_HORIZON_DAYS must be between 1 and 365, got %d", c.DefaultHorizonDays)
 	}
 	if c.AccessTokenTTL <= 0 || c.RefreshTokenTTL <= c.AccessTokenTTL {
 		return errors.New("token TTLs are invalid: REFRESH_TOKEN_TTL must exceed ACCESS_TOKEN_TTL")

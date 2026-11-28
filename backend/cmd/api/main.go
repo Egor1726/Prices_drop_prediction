@@ -60,7 +60,7 @@ func main() {
 
 	authSvc := service.NewAuthService(userRepo, tokenRepo, jwtMgr)
 	accountSvc := service.NewAccountService(userRepo, tokenRepo)
-	ticketSvc := service.NewTicketService(flightRepo, predictionRepo, mlClient, cfg.MaxAnalyzedFlights)
+	ticketSvc := service.NewTicketService(flightRepo, predictionRepo, mlClient, cfg.MaxAnalyzedFlights, cfg.DefaultHorizonDays)
 	alertSvc := service.NewAlertService(alertRepo, flightRepo)
 
 	router, err := transport.NewRouter(transport.RouterDeps{

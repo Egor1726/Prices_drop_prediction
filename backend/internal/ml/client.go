@@ -59,9 +59,15 @@ type predictResponse struct {
 }
 
 // Predict calls the Python ML service with short retries for transient failures.
-func (c *HTTPClient) Predict(ctx context.Context, route domain.TrackedRoute, latest *domain.LatestPrice, history []domain.PriceSnapshot) (domain.Prediction, error) {
+func (c *HTTPClient) Predict(ctx context.Context, route domain.TrackedRoute, latest *domain.LatestPrice, history []domain.PriceSnapshot, horizonDays int) (domain.Prediction, error) {
 	if c.baseURL == "" {
 		return domain.Prediction{}, domain.ErrMLUnavailable
+	}
+	if horizonDays <= 0 {
+		horizonDays = 60
+	}
+	if horizonDays > 365 {
+		return domain.Prediction{}, fmt.Errorf("%w: horizon_days must be between 1 and 365", domain.ErrValidation)
 	}
 
 	records := make([]historyRecord, 0, len(history))
@@ -104,7 +110,7 @@ func (c *HTTPClient) Predict(ctx context.Context, route domain.TrackedRoute, lat
 		Stops:        stops,
 		PriceNow:     priceNow,
 		Currency:     currency,
-		HorizonDays:  60,
+		HorizonDays:  horizonDays,
 		PriceHistory: records,
 	}
 
@@ -123,7 +129,7 @@ func (c *HTTPClient) Predict(ctx context.Context, route domain.TrackedRoute, lat
 			}
 		}
 
-		pred, retryable, err := c.doPredict(ctx, route.RouteID, observedDate, departDate, stops, priceNow, payload)
+		pred, retryable, err := c.doPredict(ctx, route.RouteID, observedDate, departDate, stops, priceNow, horizonDays, payload)
 		if err == nil {
 			return pred, nil
 		}
@@ -142,6 +148,7 @@ func (c *HTTPClient) doPredict(
 	observedDate, departDate time.Time,
 	stops int16,
 	priceNow float64,
+	requestedHorizon int,
 	payload []byte,
 ) (domain.Prediction, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/predict", bytes.NewReader(payload))
@@ -179,7 +186,7 @@ func (c *HTTPClient) doPredict(
 		return domain.Prediction{}, false, fmt.Errorf("invalid p_drop: %v", parsed.PDrop)
 	}
 	if parsed.HorizonDays <= 0 {
-		parsed.HorizonDays = 60
+		parsed.HorizonDays = requestedHorizon
 	}
 	if parsed.ModelName == "" {
 		parsed.ModelName = "baseline-v1"

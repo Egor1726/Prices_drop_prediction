@@ -31,6 +31,32 @@ func bindStrictJSON(c *gin.Context, dst any) bool {
 	return true
 }
 
+// bindOptionalStrictJSON behaves like bindStrictJSON, but allows an empty request body.
+func bindOptionalStrictJSON(c *gin.Context, dst any) bool {
+	if c.Request.Body == nil || c.Request.ContentLength == 0 {
+		return true
+	}
+	dec := json.NewDecoder(c.Request.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		if errors.Is(err, io.EOF) {
+			return true
+		}
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "request body too large"})
+			return false
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request payload"})
+		return false
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request payload"})
+		return false
+	}
+	return true
+}
+
 func parsePositiveIntParam(c *gin.Context, name string) (int, bool) {
 	val, err := strconv.Atoi(c.Param(name))
 	if err != nil || val <= 0 {

@@ -13,11 +13,20 @@ import {
   sanitizeExternalURL,
 } from '../utils/format';
 
+const HORIZON_PRESETS = [
+  { days: 7, label: '7 дн.' },
+  { days: 14, label: '14 дн.' },
+  { days: 30, label: '30 дн.' },
+  { days: 60, label: '60 дн.' },
+];
+
 export function TicketDetailPage() {
   const { id } = useParams();
   const routeId = Number(id);
 
   const [details, setDetails] = useState<TicketDetails | null>(null);
+  const [horizonDays, setHorizonDays] = useState<number>(60);
+  const [filterByHorizon, setFilterByHorizon] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
@@ -31,27 +40,43 @@ export function TicketDetailPage() {
     }
     setError('');
     try {
-      const data = await apiClient.getTicketDetails(routeId, 60);
+      const data = await apiClient.getTicketDetails(
+        routeId,
+        60,
+        filterByHorizon ? horizonDays : undefined,
+      );
       setDetails(data);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Не удалось загрузить данные маршрута');
     } finally {
       setLoading(false);
     }
-  }, [routeId]);
+  }, [routeId, filterByHorizon, horizonDays]);
 
   useEffect(() => {
     void loadDetails();
   }, [loadDetails]);
 
+  const handleSelectHorizon = (days: number) => {
+    if (!Number.isFinite(days)) return;
+    const clamped = Math.max(1, Math.min(365, Math.round(days)));
+    setHorizonDays(clamped);
+  };
+
   const handleRefresh = async () => {
+    if (!Number.isInteger(horizonDays) || horizonDays < 1 || horizonDays > 365) {
+      setError('Период прогноза должен быть от 1 до 365 дней');
+      return;
+    }
     setRefreshing(true);
     setError('');
     setNotice('');
     try {
-      await apiClient.refreshPrediction(routeId);
-      setNotice('Прогноз ML обновлён');
-      await loadDetails();
+      await apiClient.refreshPrediction(routeId, horizonDays);
+      setFilterByHorizon(true);
+      setNotice(`Прогноз ML на ${horizonDays} дн. обновлён`);
+      const data = await apiClient.getTicketDetails(routeId, 60, horizonDays);
+      setDetails(data);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'ML-сервис временно недоступен');
     } finally {
@@ -98,17 +123,57 @@ export function TicketDetailPage() {
           </p>
         </div>
 
-        <button type="button" className="btn btn-primary" onClick={handleRefresh} disabled={refreshing}>
-          <RefreshCw size={16} />
-          <span>{refreshing ? 'Обновление...' : 'Запросить прогноз ML'}</span>
-        </button>
+        <div style={{ display: 'flex', alignItems: 'flex-end', gap: '0.6rem', flexWrap: 'wrap' }}>
+          <div>
+            <div className="muted" style={{ marginBottom: '0.25rem', fontWeight: 600 }}>
+              Период прогноза
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+              {HORIZON_PRESETS.map((preset) => (
+                <button
+                  key={preset.days}
+                  type="button"
+                  className={`btn btn-sm ${horizonDays === preset.days ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => handleSelectHorizon(preset.days)}
+                >
+                  {preset.label}
+                </button>
+              ))}
+              <input
+                aria-label="Свой период прогноза в днях"
+                className="input"
+                type="number"
+                min={1}
+                max={365}
+                value={horizonDays}
+                onChange={(e) => handleSelectHorizon(Number(e.target.value))}
+                style={{ width: '82px', padding: '0.35rem 0.55rem' }}
+              />
+            </div>
+          </div>
+
+          <button type="button" className="btn btn-primary" onClick={handleRefresh} disabled={refreshing}>
+            <RefreshCw size={16} />
+            <span>{refreshing ? 'Обновление...' : `Прогноз на ${horizonDays} дн.`}</span>
+          </button>
+        </div>
       </div>
 
       {error && <div className="alert-banner alert-error">{error}</div>}
       {notice && <div className="alert-banner alert-success">{notice}</div>}
 
       <section className="card" style={{ marginBottom: '1.25rem' }}>
-        <h2 style={{ margin: '0 0 0.85rem', fontSize: '1.05rem' }}>Прогноз ML-модели</h2>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '0.85rem' }}>
+          <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Прогноз ML-модели</h2>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem', color: 'var(--text-muted)', cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={filterByHorizon}
+              onChange={(e) => setFilterByHorizon(e.target.checked)}
+            />
+            <span>Показать прогноз только для {horizonDays} дн.</span>
+          </label>
+        </div>
         <div style={{ marginBottom: '0.85rem' }}>
           <ProbabilityBadge prediction={latest_prediction} />
         </div>
@@ -132,7 +197,11 @@ export function TicketDetailPage() {
             </div>
           </div>
         ) : (
-          <p className="muted">Прогноз ещё не вычислен. Нажмите «Запросить прогноз ML».</p>
+          <p className="muted">
+            {filterByHorizon
+              ? `Прогноз для горизонта ${horizonDays} дн. ещё не сохранён. Нажмите «Прогноз на ${horizonDays} дн.».`
+              : 'Прогноз ещё не вычислен. Выберите период и нажмите «Прогноз».'}
+          </p>
         )}
       </section>
 

@@ -195,4 +195,102 @@ describe('SkyDrop Frontend MVP flows', () => {
     });
     expect(screen.getByText('Достигнута целевая цена')).toBeInTheDocument();
   });
+
+  it('requests custom 7-day prediction horizon on /tickets/:id', async () => {
+    storeTokens('acc-1', 'ref-1');
+    let lastRefreshBody: Record<string, unknown> | null = null;
+    let currentHorizon = 60;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/v1/account')) {
+          return new Response(
+            JSON.stringify({
+              user: {
+                id: '11111111-1111-1111-1111-111111111111',
+                email: 'kirill@example.com',
+                full_name: 'Kirill',
+                role: 'user',
+                is_active: true,
+                created_at: '2026-11-28T10:00:00Z',
+                updated_at: '2026-11-28T10:00:00Z',
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/api/v1/tickets/1/prediction/refresh')) {
+          lastRefreshBody = JSON.parse(String(init?.body || '{}'));
+          currentHorizon = Number(lastRefreshBody?.horizon_days || 60);
+          return new Response(
+            JSON.stringify({
+              prediction: {
+                prediction_id: 10,
+                predicted_at: '2026-11-28T12:00:00Z',
+                model_id: 1,
+                model_name: 'v1-test',
+                observed_date: '2026-11-28',
+                route_id: 1,
+                depart_date: '2027-01-15',
+                stops: 0,
+                price_now: 8900,
+                horizon_days: currentHorizon,
+                p_drop: 0.72,
+                drop_predicted: true,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/api/v1/tickets/1')) {
+          return new Response(
+            JSON.stringify({
+              route: {
+                route_id: 1,
+                origin: 'SVO',
+                destination: 'LED',
+                is_active: true,
+                added_at: '2026-11-28T10:00:00Z',
+              },
+              latest_prices: [],
+              latest_prediction: {
+                prediction_id: 10,
+                predicted_at: '2026-11-28T12:00:00Z',
+                model_id: 1,
+                model_name: 'v1-test',
+                observed_date: '2026-11-28',
+                route_id: 1,
+                depart_date: '2027-01-15',
+                stops: 0,
+                price_now: 8900,
+                horizon_days: currentHorizon,
+                p_drop: 0.72,
+                drop_predicted: true,
+              },
+              price_history: [],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response('{}', { status: 404 });
+      }),
+    );
+
+    const user = userEvent.setup();
+    renderWithRoute('/tickets/1');
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '7 дн.' })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: '7 дн.' }));
+    await user.click(screen.getByRole('button', { name: 'Прогноз на 7 дн.' }));
+
+    await waitFor(() => {
+      expect(lastRefreshBody).toEqual({ horizon_days: 7 });
+    });
+    expect(screen.getByText('7 дней')).toBeInTheDocument();
+  });
 });

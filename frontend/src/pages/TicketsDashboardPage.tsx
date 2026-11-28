@@ -13,6 +13,7 @@ export function TicketsDashboardPage() {
   const [maxFlights, setMaxFlights] = useState(5);
   const [origin, setOrigin] = useState('SVO');
   const [destination, setDestination] = useState('LED');
+  const [horizonDays, setHorizonDays] = useState(60);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
@@ -72,8 +73,8 @@ export function TicketsDashboardPage() {
     setError('');
     setNotice('');
     try {
-      await apiClient.refreshPrediction(routeId);
-      setNotice('Прогноз ML успешно обновлён');
+      await apiClient.refreshPrediction(routeId, horizonDays);
+      setNotice(`Прогноз ML на ${horizonDays} дн. успешно обновлён`);
       await loadData();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Сервис ML временно недоступен');
@@ -117,22 +118,40 @@ export function TicketsDashboardPage() {
         <div>
           <h1 className="page-title">Анализ цен на авиабилеты</h1>
           <p className="page-subtitle">
-            Вероятность снижения цены на горизонте 60 дней по данным скрапера и ML-модели
+            Вероятность снижения цены на выбранном горизонте (1–365 дней) по данным скрапера и ML-модели
           </p>
         </div>
 
-        <div className="mvp-meter" aria-label="Лимит MVP маршрутов">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+          <div className="field" style={{ minWidth: '175px' }}>
+            <label htmlFor="dashboard-horizon">Горизонт прогноза</label>
+            <select
+              id="dashboard-horizon"
+              className="select"
+              value={horizonDays}
+              onChange={(e) => setHorizonDays(Number(e.target.value))}
+            >
+              <option value={7}>7 дней (неделя)</option>
+              <option value={14}>14 дней (2 недели)</option>
+              <option value={30}>30 дней (месяц)</option>
+              <option value={60}>60 дней (2 месяца)</option>
+              <option value={90}>90 дней (3 месяца)</option>
+            </select>
+          </div>
+
+          <div className="mvp-meter" aria-label="Лимит MVP маршрутов">
           <div>
             <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>
               {tickets.length} / {maxFlights} маршрутов в анализе
             </div>
             <div className="muted">Ограничение MVP</div>
           </div>
-          <div className="meter-bar">
-            <div
-              className="meter-fill"
-              style={{ width: `${Math.min(100, (tickets.length / maxFlights) * 100)}%` }}
-            />
+            <div className="meter-bar">
+              <div
+                className="meter-fill"
+                style={{ width: `${Math.min(100, (tickets.length / maxFlights) * 100)}%` }}
+              />
+            </div>
           </div>
         </div>
       </div>

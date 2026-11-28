@@ -194,10 +194,10 @@ sequenceDiagram
     API->>DB: SELECT tracked_route (is_active=true, <=5) + latest_price + predictions_log
     API-->>User: 200 OK (маршруты, текущие цены и p_drop)
 
-    User->>API: POST /api/v1/tickets/:id/prediction/refresh
+    User->>API: POST /api/v1/tickets/:id/prediction/refresh {horizon_days}
     API->>DB: SELECT tracked_route + latest_price + price_snapshot
-    API->>ML: POST /predict (route + price_history)
+    API->>ML: POST /predict (route + horizon_days + price_history)
     ML-->>API: {p_drop, horizon_days, model_name}
     API->>DB: INSERT predictions_log
-    API-->>User: 200 OK (свежий прогноз)
+    API-->>User: 200 OK (свежий прогноз на заданный период)
 ```
