@@ -28,7 +28,7 @@ services:
       CSV_MAX_DAYS_TO_DEPARTURE: ${CSV_MAX_DAYS_TO_DEPARTURE:-60}
       RUN_ONCE: ${RUN_ONCE:-false}
     volumes:
-      - collector_data:/data
+      - ./data:/data
     extra_hosts:
       - "host.docker.internal:host-gateway"
     security_opt:
