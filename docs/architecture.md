@@ -1,149 +1,149 @@
-# Архитектура MVP сервиса предсказания падения цен на авиабилеты
+# Архитектура SkyDrop MVP
 
-В этом документе зафиксирована актуализированная архитектура бэкенда (на базе `диаграмма.png` и схемы БД из `bd.png`), адаптированная под безопасный и надёжный MVP с ограничением **до 5 одновременно анализируемых направлений/рейсов**.
-
-## Что уточнено и совмещено относительно исходных диаграмм
-
-1. **Схема БД из `bd.png` взята за основу**:
-   - Справочники: `airports`, `calendar`.
-   - Маршруты в анализе: `tracked_route` (ровно на ней на уровне транзакции с `pg_advisory_xact_lock` удерживается MVP-лимит **<= 5 активных записей**).
-   - Пайплайн скрапера: `collection_run`, `collection_request`, партиционированная `raw_response`, партиционированная `price_snapshot` и витрина `latest_price`.
-   - ML-слой: `model_version` и партиционированная `predictions_log` (`p_drop`, `horizon_days = 60`).
-   - Для всех партиционированных таблиц (`raw_response`, `price_snapshot`, `predictions_log`) созданы `DEFAULT`-партиции, чтобы вставки из скрапера и бэкенда работали надёжно сразу после старта.
-2. **Расширения БД для бэкенда (`users`, `refresh_tokens`, `watchlist_alerts`)**: добавлены для реализации `login`, `register`, `account` и блока **`??` -> `alerts`** (подписки пользователей на падение цены или достижение `min_probability` по `tracked_route.route_id`).
-3. **Двухканальная интеграция с `1. ML модель (python)`**:
-   - **Pull**: `POST /api/v1/tickets/:id/prediction/refresh` запрашивает прогноз у Python ML-сервиса с таймаутом и ретраями и пишет результат в `predictions_log`.
-   - **Push**: `POST /api/v1/internal/predictions` принимает прогноз (`p_drop`, `price_now`, `horizon_days`, `model_name`) от Python-сервиса по `X-Internal-API-Key`.
-
----
-
-## 1. Общая схема взаимодействия компонентов
+## C1. Контекст системы
 
 ```mermaid
-flowchart LR
-    UI["UI (React)"]
-    ML["1. ML модель (Python)"]
-    Scraper["scripts (API / Scraper)"]
-    PG[("3. PostgreSQL\n(схема bd.png + users/alerts)")]
-
-    subgraph Backend["2. Backend (Go - Gin)"]
-        MW["Security Middleware\n(RateLimit, CORS, Headers, JWT, BodyLimit)"]
-        AuthAPI["API: /auth/*\n(login, register, refresh, logout)"]
-        AccountAPI["API: /account/*\n(profile, password)"]
-        TicketsAPI["API: /tickets/* и /airports\n(max 5 tracked_route, history, prediction)"]
-        AlertsAPI["API: /alerts/*\n(price drop watchlist - бывш. ??)"]
-        InternalAPI["Internal API: /internal/*\n(predictions, snapshots + X-Internal-API-Key)"]
-        HealthAPI["Health: /healthz, /readyz"]
-    end
-
-    UI <-->|"HTTPS / JSON + Bearer JWT"| MW
-    MW --> AuthAPI
-    MW --> AccountAPI
-    MW --> TicketsAPI
-    MW --> AlertsAPI
-    MW --> HealthAPI
-
-    ML -->|"Push: predictions_log\n(X-Internal-API-Key)"| InternalAPI
-    TicketsAPI -->|"Pull: запрос прогноза (timeout + retry)"| ML
-
-    Scraper -->|"collection_run / price_snapshot / latest_price"| PG
-    AuthAPI <--> PG
-    AccountAPI <--> PG
-    TicketsAPI <--> PG
-    AlertsAPI <--> PG
-    InternalAPI --> PG
+C4Context
+    title C1 — Контекст SkyDrop MVP
+    Person(passenger, "Пассажир", "Смотрит историю цен и настраивает алерты")
+    System(sky, "SkyDrop MVP", "Отслеживает цены и показывает полученные прогнозы")
+    System_Ext(av, "Aviasales / Travelpayouts Data API", "Источник ценовых наблюдений")
+    System_Ext(ml, "Внешний ML-сервис", "Опциональная интеграция, реализация вне репозитория")
+    Rel(passenger, sky, "Управляет маршрутами и алертами", "Веб")
+    Rel(sky, av, "Запрашивает предложения", "HTTPS / JSON")
+    Rel(sky, ml, "Запрашивает прогноз", "HTTP / JSON")
+    Rel(ml, sky, "Передаёт рассчитанный прогноз", "HTTP / JSON")
 ```
 
----
+## C2. Контейнеры
 
-## 2. Схема базы данных PostgreSQL (ER-диаграмма на базе `bd.png` + Auth/Alerts)
+```mermaid
+C4Container
+    title C2 — Контейнеры SkyDrop MVP
+    Person(passenger, "Пассажир", "Пользуется веб-интерфейсом")
+    System_Ext(av, "Aviasales / Travelpayouts Data API", "Отдаёт цены")
+    System_Ext(ml, "Внешний ML-сервис", "Опциональный, не поставляется с Compose")
+    Container_Boundary(sky, "SkyDrop MVP") {
+        Container(ui, "Веб-приложение", "React / TypeScript", "Работает в браузере")
+        Container(proxy, "Веб-сервер", "Nginx", "Раздаёт SPA и проксирует API")
+        Container(api, "Backend", "Go / Gin", "Авторизация, маршруты, история, прогнозы и алерты")
+        ContainerDb(db, "Хранилище приложения", "PostgreSQL 16", "Цены, прогнозы и данные пользователей")
+        Container(collector, "Сборщик", "Python 3.12", "Опрос источника, JSONL, экспорт CSV и загрузка снимков")
+        ContainerDb(data, "Данные сборщика", "Том Docker /data", "JSONL и CSV")
+    }
+    Rel(passenger, proxy, "Открывает сайт", "HTTP")
+    Rel(passenger, ui, "Пользуется интерфейсом", "Браузер")
+    Rel(proxy, ui, "Раздаёт файлы приложения", "HTTP")
+    Rel(ui, proxy, "Вызывает API того же origin", "HTTP / JSON")
+    Rel(proxy, api, "Проксирует", "HTTP")
+    Rel(api, db, "Читает и записывает", "SQL / pgx")
+    Rel(collector, av, "Опрос по направлениям и месяцам", "HTTPS / JSON")
+    Rel(collector, api, "Читает маршруты и загружает снимки", "HTTP / внутренний ключ")
+    Rel(collector, data, "Дописывает JSONL и обновляет CSV", "Файловый ввод-вывод")
+    Rel(api, ml, "Запрашивает прогноз при настроенном URL", "HTTP POST /predict")
+    Rel(ml, api, "Может загрузить готовый прогноз", "HTTP / внутренний ключ")
+```
+
+Диаграмма показывает локальное развёртывание через Compose. SPA получает снимки и прогнозы через API. При отсутствии ML URL обновление прогноза возвращает 502. Запись `baseline-v1` в справочнике моделей представляет метаданные, а CSV содержит признаки для последующей работы с моделью. Статус алерта вычисляется при GET, фоновой отправки уведомлений нет.
+
+## Схема базы данных
+
+Источник схемы — [001_init.sql](../backend/internal/repository/postgres/migrations/001_init.sql). Диаграмма показывает логические таблицы и основные поля. Физические DEFAULT-партиции перечислены ниже.
 
 ```mermaid
 erDiagram
-    airports ||--o{ tracked_route : "origin / destination"
-    tracked_route ||--o{ collection_request : "requests for route"
-    collection_run ||--o{ collection_request : "contains"
-    collection_request ||--o{ raw_response : "saves payload in"
-    collection_run ||--o{ price_snapshot : "generates"
-    tracked_route ||--o{ price_snapshot : "snapshots of route"
-    tracked_route ||--o{ latest_price : "current price for route"
-    tracked_route ||--o{ predictions_log : "predictions for route"
-    model_version ||--o{ predictions_log : "produces"
-    users ||--o{ refresh_tokens : "has"
-    users ||--o{ watchlist_alerts : "configures"
-    tracked_route ||--o{ watchlist_alerts : "monitored by"
-
+    airports ||..o{ tracked_route : origin
+    airports ||..o{ tracked_route : destination
+    tracked_route ||..o{ collection_request : route
+    collection_run ||..o{ collection_request : run
+    collection_request ||--o{ raw_response : payload
+    collection_run |o..o{ price_snapshot : run
+    tracked_route ||--o{ price_snapshot : history
+    tracked_route ||--o{ latest_price : current_prices
+    tracked_route ||..o{ predictions_log : forecasts
+    model_version ||..o{ predictions_log : model
+    users ||..o{ refresh_tokens : tokens
+    users ||..o{ watchlist_alerts : configures
+    tracked_route ||..o{ watchlist_alerts : monitored
     airports {
-        char3 iata_code PK
+        char iata_code PK
         text name
-        char3 city_code
-        char2 country_code
+        char city_code
+        char country_code
         text time_zone
-        float lat
-        float lon
     }
-
     calendar {
         date day PK
-        char2 country_code PK
+        char country_code PK
         boolean is_holiday
         text holiday_name
         boolean is_school_break
     }
-
     tracked_route {
         int route_id PK
-        char3 origin FK
-        char3 destination FK
+        char origin FK
+        char destination FK
         boolean is_active
         timestamptz added_at
     }
-
-    latest_price {
-        int route_id PK,FK
-        date depart_date PK
-        smallint stops PK
-        numeric price
-        char3 currency
-        varchar airline
-        timestamptz departure_at
-        date observed_date
-        text link
+    collection_run {
+        bigint run_id PK
+        timestamptz started_at
+        timestamptz finished_at
+        text status
     }
-
+    collection_request {
+        bigint request_id PK
+        bigint run_id FK
+        int route_id FK
+        date depart_month
+        int http_status
+        int n_results
+    }
+    raw_response {
+        bigint request_id PK, FK
+        timestamptz requested_at PK
+        jsonb payload
+    }
     price_snapshot {
         date observed_date PK
-        int route_id PK,FK
+        int route_id PK, FK
+        date depart_date PK
+        smallint stops PK
+        bigint run_id FK
+        timestamptz observed_at
+        date return_date
+        numeric price
+        char currency
+    }
+    latest_price {
+        int route_id PK, FK
         date depart_date PK
         smallint stops PK
         numeric price
-        char3 currency
-        varchar airline
-        varchar flight_number
-        text source
+        char currency
+        date observed_date
     }
-
     model_version {
         int model_id PK
         text name UK
         int horizon_days
         numeric drop_pct
+        jsonb metrics
         boolean is_production
     }
-
     predictions_log {
         bigint prediction_id PK
         timestamptz predicted_at PK
         int model_id FK
-        date observed_date
         int route_id FK
+        date observed_date
         date depart_date
         smallint stops
         numeric price_now
         int horizon_days
         real p_drop
     }
-
     users {
         uuid id PK
         text email UK
@@ -152,7 +152,6 @@ erDiagram
         text role
         boolean is_active
     }
-
     refresh_tokens {
         uuid id PK
         uuid user_id FK
@@ -160,7 +159,6 @@ erDiagram
         timestamptz expires_at
         timestamptz revoked_at
     }
-
     watchlist_alerts {
         uuid id PK
         uuid user_id FK
@@ -169,11 +167,39 @@ erDiagram
         real min_probability
         boolean is_enabled
     }
+    schema_migrations {
+        text version PK
+        timestamptz applied_at
+    }
 ```
 
----
+| Таблицы | Назначение и ограничения |
+|---|---|
+| `airports`, `calendar` | Справочники аэропортов и календарных признаков. Коды состоят из заглавных букв. Календарь предусмотрен схемой, текущий поток его не заполняет. |
+| `tracked_route` | Общий список пар разных аэропортов. Создание сериализовано транзакционной advisory-блокировкой для проверки лимита. Деактивация сохраняет историю. |
+| `collection_run`, `collection_request`, `raw_response` | Таблицы учёта циклов, запросов и сырых ответов предусмотрены миграцией. Текущий Python-процесс хранит наблюдения в JSONL и не заполняет эти таблицы. |
+| `price_snapshot`, `latest_price` | Дневная история и витрина по комбинации направления, даты и пересадок. Цена положительна, число пересадок неотрицательно, код валюты состоит из трёх заглавных букв. Оба UPSERT выполняются атомарно. Повторный снимок за тот же UTC-день обновляет запись. |
+| `model_version`, `predictions_log` | Метаданные модели и журнал прогнозов. Горизонт 1–365, вероятность 0–1, цена прогноза неотрицательна. |
+| `users`, `refresh_tokens`, `watchlist_alerts` | Профиль и хеш пароля, хеши refresh-токенов и алерты. Роль ограничена `user/admin`, сочетание пользователя и маршрута уникально, цена алерта положительна или отсутствует, порог вероятности 0–1. |
+| `schema_migrations` | Журнал применения версий SQL. |
 
-## 3. Поток аутентификации и получения прогноза по маршруту
+FK на маршрут в запросах, снимках, витрине, прогнозах и алертах использует CASCADE при физическом удалении. Удаление цикла каскадно удаляет его запросы и устанавливает `price_snapshot.run_id` в NULL. Удаление запроса каскадно удаляет сырой ответ. Удаление пользователя каскадно удаляет токены и алерты. Модель с прогнозами защищена RESTRICT. У таблиц `raw_response`, `price_snapshot` и `predictions_log` есть RANGE-разбиение по `requested_at`, `observed_date` и `predicted_at` соответственно. Миграция создаёт для каждой только DEFAULT-партицию.
+
+Кроме индексов PK и UNIQUE существуют:
+
+| Индекс | Колонки и назначение |
+|---|---|
+| `idx_tracked_route_active_unique` | Уникальность пары `(origin, destination)` среди активных маршрутов |
+| `idx_tracked_route_is_active` | `(is_active, added_at DESC)`, выбор активных маршрутов |
+| `idx_price_snapshot_route_time` | `(route_id, observed_date DESC, depart_date)`, чтение истории по маршруту |
+| `idx_predictions_log_route_time` | `(route_id, predicted_at DESC)`, поиск последнего прогноза |
+| `idx_refresh_tokens_user_id` | `(user_id)`, отзыв токенов пользователя |
+
+### Пригодность схемы для расчётной нагрузки
+
+В базовой [модели нагрузки](load.md) PostgreSQL хранит около 5 ГБ полезных данных с индексами, а backend принимает около 22 запросов/с на пике. Витрина отделяет чтение текущих предложений от многолетней истории. Индексы по маршруту и времени ограничивают область поиска, а API ограничивает длину истории. Пара UPSERT обеспечивает согласованность. Это обоснование выбора схемы. Для подтверждения p95 нужны профили запросов, проверка диска и замеры при одновременных чтениях и записи. Для обзора маршрутов с сортировкой цены и поиском прогноза по горизонту следует проверить `EXPLAIN (ANALYZE, BUFFERS)` и по результатам оценить дополнительные индексы.
+
+## Поток аутентификации и получения прогноза по маршруту
 
 ```mermaid
 sequenceDiagram
@@ -181,11 +207,11 @@ sequenceDiagram
     actor User as UI (React)
     participant API as Go Gin Backend
     participant DB as PostgreSQL
-    participant ML as Python ML Service
+    participant ML as Внешний ML-сервис (при подключении)
 
     User->>API: POST /api/v1/auth/login (email, password)
     API->>DB: SELECT user by normalized email
-    API->>API: Argon2id verify + issue JWT (15m) & Refresh (7d)
+    API->>API: Argon2id verify + issue JWT (15m по умолчанию) и Refresh (7d по умолчанию)
     API->>DB: INSERT hashed refresh_token
     API-->>User: 200 OK {access_token, refresh_token}
 
@@ -201,3 +227,27 @@ sequenceDiagram
     API->>DB: INSERT predictions_log
     API-->>User: 200 OK (свежий прогноз на заданный период)
 ```
+
+
+## Масштабирование при росте в 10 раз
+
+Перспективная архитектура рассчитана на 100 000 DAU, 2 млн пользовательских запросов в сутки и около 216 RPS backend на совмещённом пике. Потребуется обработать 24 000 запросов к Aviasales и 480 000 наблюдений в сутки, хранить около 131 млн ценовых снимков и выделить ориентировочно 100 ГБ под PostgreSQL с рабочим запасом. Подробный пересчёт приведён в [модели нагрузки](load.md).
+
+```mermaid
+flowchart LR
+    Web["Веб-клиент"] --> Edge["HTTP-балансировщик и раздача SPA"]
+    Edge --> API["Реплики Go API"]
+    API -->|Запись и чтение после записи| PG[("PostgreSQL primary")]
+    PG -->|Репликация при необходимости| Read[("Реплика чтения")]
+    API -->|Исторические чтения при допустимом отставании| Read
+    Schedule["Планировщик с лимитом вызовов"] --> Workers["Сборщики с разделением направлений"]
+    Workers -->|Получают список и отправляют снимки| API
+    Workers -->|Запрашивают предложения| Av["Aviasales API"]
+    Workers -->|Пишут порциями| Archive[("Архив наблюдений")]
+    API -->|Прогноз при подключении| ML["Внешний ML-сервис"]
+```
+
+1. **API.** Распределять запросы между репликами с общим PostgreSQL и единым ключом JWT. Пересмотреть общий лимит в пять маршрутов, размер справочника и выдачу списка. Ограничения на уровне IP пересмотреть для пользователей за NAT и пакетного импорта. Локальные лимитеры на репликах не образуют общий лимит, поэтому при необходимости применять его на входе. Учитывать стоимость Argon2id и ожидание ML при оценке числа реплик.
+2. **База.** Начать с измерения планов SQL, размера пулов и задержки записи. Для истории и прогнозов создавать календарные партиции заранее, архивировать и удалять истёкшие интервалы. Проверить индексы для выборки по горизонту и срокам очистки витрины. Реплику чтения добавлять при подтверждённой нагрузке. Чтение после записи оставлять на основном узле, если отставание реплики нарушает сценарий.
+3. **Сбор.** Разделить список направлений между воркерами без дублирования с единым лимитом на источник. В модели 3000 вызовов на цикл, то есть около 5 вызовов/с при окне 10 минут. Один последовательный сборщик с паузой 0,25 с только на паузах потратит 750 с. Объединять снимки в ограниченные пакеты, сохранять идемпотентность и обновлять CSV порциями, чтобы исключить полный перечитывание истории каждый цикл.
+4. **Зависимости.** Сверить допустимые квоты и частоту с условиями аккаунта Travelpayouts. При недостаточной квоте удлинить окно сбора или уменьшить частоту опроса малоактивных направлений. Учитывать повторные вызовы и ограничивать их при сбоях. Для ML измерить время вычисления и нагрузку по направлениям и горизонтам. При необходимости объединять одинаковые запросы и использовать сохранённые результаты с контролем свежести.
