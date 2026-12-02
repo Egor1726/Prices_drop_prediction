@@ -29,12 +29,13 @@ cp scripts/.env.example scripts/.env
 
 ### Шаг 2. Сборка и запуск
 
-Запускайте модули по очереди из корня репозитория (или в отдельных терминалах):
+Запускайте модули по очереди из корня репозитория:
 
 ```bash
 # 1. База данных PostgreSQL и Go-бэкенд
 cd backend
 docker compose up --build -d
+# Дождитесь HTTP 200 от curl -f http://localhost:8080/readyz
 
 # 2. Фронтенд (React + Nginx)
 cd ../frontend
@@ -57,10 +58,11 @@ curl http://localhost:8080/healthz
 curl http://localhost:8080/readyz
 
 # Проверка проксирования через фронтенд
-curl http://localhost:3000/healthz
+curl -f http://localhost:3000/healthz
+curl -f http://localhost:3000/readyz
 ```
 
-Открыть веб-интерфейс: `http://localhost:3000`.
+Откройте веб-интерфейс на `http://localhost:3000`. Для проверки сбора зарегистрируйтесь, добавьте маршрут из справочника (например, LED → SVO) и после следующего цикла посмотрите `docker compose logs --tail=100 collector` из `scripts/` и историю в карточке. Healthcheck сборщика проверяет наличие heartbeat с неотрицательным возрастом. Свежесть heartbeat и успешную доставку цен проверяйте по журналу и карточке. Первый цикл начинается сразу, затем пауза `POLL_INTERVAL` отсчитывается от завершения цикла. Если при старте активных маршрутов ещё нет, сборщик может опросить статический список. При нестандартном порте backend обновите `API_UPSTREAM` и `BACKEND_URL`, при нестандартном порте frontend проверьте `ALLOWED_ORIGINS`.
 
 ---
 
@@ -78,14 +80,15 @@ curl http://localhost:3000/healthz
 | `JWT_SECRET` | **Да (>= 32 симв.)** | dev-заглушка в compose | Секрет подписи HS256 JWT access-токенов |
 | `INTERNAL_API_KEY` | **Да в prod (>= 24 симв.)** | dev-заглушка в compose | Ключ доступа для `/api/v1/internal/*` (ML и сборщик) |
 | `ALLOWED_ORIGINS` | Нет | `http://localhost:3000,http://localhost:5173` | Белый список CORS через запятую |
-| `ML_SERVICE_URL` | Для Pull ML | `""` | URL Python ML-сервиса (например, `http://host.docker.internal:8000`) |
-| `ML_REQUEST_TIMEOUT` | Нет | `5s` | Таймаут HTTP-запроса к ML-сервису |
+| `ML_SERVICE_URL` | Для Pull ML | `""` | URL Python ML-сервиса (доступный из контейнера) |
 | `DEFAULT_HORIZON_DAYS` | Нет | `60` | Период прогноза по умолчанию в днях (`1..365`), если клиент не передал `horizon_days` |
 | `MAX_ANALYZED_FLIGHTS` | Нет | `5` | Лимит активных маршрутов в MVP (допустимо `1..5`) |
-| `ACCESS_TOKEN_TTL` | Нет | `15m` | Время жизни JWT access-токена |
-| `REFRESH_TOKEN_TTL` | Нет | `168h` (`7*24h`) | Время жизни refresh-токена |
-| `AUTH_RATE_LIMIT_RPS` / `BURST` | Нет | `1.0` / `10` | Лимит запросов на `/api/v1/auth/*` по IP |
-| `API_RATE_LIMIT_RPS` / `BURST` | Нет | `10.0` / `30` | Общий лимит запросов к API по IP |
+| `SERVER_ADDR` | Задаёт Compose | `:8080` | Внутренний адрес HTTP-сервера |
+| `DATABASE_URL` | Задаёт Compose | Формируется из `POSTGRES_*` | Строка подключения к `postgres:5432` в сети модуля |
+
+`ML_REQUEST_TIMEOUT` (5 с), `ACCESS_TOKEN_TTL` (15 мин), `REFRESH_TOKEN_TTL` (7 суток), `AUTH_RATE_LIMIT_RPS` / `AUTH_RATE_LIMIT_BURST` (1 / 10) и `API_RATE_LIMIT_RPS` / `API_RATE_LIMIT_BURST` (10 / 30) читаются Go-процессом. Штатный Compose их не передаёт, поэтому запись в `.env` сама по себе не переопределяет значения. Ограничения действуют по IP. Для прямого запуска Go доступны также настройки таймаутов HTTP, доверенных прокси, пула PostgreSQL, максимального тела и параметров JWT из [config.go](../backend/internal/config/config.go).
+
+ML-сервер в Compose отсутствует. Шаблон backend содержит пример `http://ml-service:8000`; замените его адресом доступного сервера или оставьте значение пустым. Для Pull используйте `ML_SERVICE_URL`, доступный из контейнера backend. Штатный Compose backend не добавляет запись `host.docker.internal` на Linux, поэтому адрес внешнего сервиса должен разрешаться и маршрутизироваться в его окружении. Для демонстрации без ML оставьте настройку пустой. В таком режиме работают другие операции, а запрос обновления прогноза вернёт 502.
 
 ### `frontend/.env`
 
@@ -113,16 +116,25 @@ curl http://localhost:3000/healthz
 | `AVIASALES_MAX_ROUTES` | Нет | `5` | Ограничение числа маршрутов за цикл (MVP = 5; `0` отключает) |
 | `REQUEST_PAUSE_SECONDS` | Нет | `0.25` | Пауза между HTTP-запросами к Aviasales внутри цикла |
 | `OUTPUT_JSONL_PATH` | Нет | `/data/price_observations.jsonl` | Файл накопления сырых наблюдений |
-| `OUTPUT_CSV_PATH` | Нет | `/data/observations.csv` | Путь для авто-экспорта CSV для ML (пустая строка отключает) |
+| `OUTPUT_CSV_PATH` | Нет | `/data/observations.csv` | Путь для авто-экспорта CSV для ML (при прямом запуске пустая строка отключает, в Compose пустое значение подставляет путь по умолчанию) |
 | `CSV_DEDUPE_MODE` | Нет | `min_price` | `none` (все строки) или `min_price` (минимум цены на дату/маршрут/пересадки) |
 | `CSV_ONLY_ACTUAL` | Нет | `true` | Оставлять в CSV только актуальные предложения (`raw.actual == true`) |
 | `CSV_MIN_DAYS_TO_DEPARTURE` | Нет | `0` | Нижняя граница дней до вылета |
-| `CSV_MAX_DAYS_TO_DEPARTURE` | Нет | `60` | Верхняя граница дней до вылета (горизонт модели 60 дней) |
+| `CSV_MAX_DAYS_TO_DEPARTURE` | Нет | `60` | Верхняя граница дней до вылета (фильтр дат вылета для экспорта) |
 | `RUN_ONCE` | Нет | `false` | `true` — выполнить один цикл сбора и завершиться |
 
 ---
 
 ## 3. Частые команды управления Docker
+
+Для остановки всего стенда из корня выполните по порядку:
+
+```bash
+(cd scripts && docker compose down)
+(cd frontend && docker compose down)
+(cd backend && docker compose down)
+```
+
 
 ```bash
 # Статус и логи конкретного модуля (выполнять из backend/, frontend/ или scripts/)
@@ -172,13 +184,13 @@ curl -s -X POST http://localhost:8080/api/v1/auth/login \
 curl -s -X POST http://localhost:8080/api/v1/tickets \
   -H "Authorization: Bearer <ACCESS_TOKEN>" \
   -H "Content-Type: application/json" \
-  -d '{"origin":"LED","destination":"MOW"}'
+  -d '{"origin":"LED","destination":"SVO"}'
 
 # 4. Получение списка маршрутов и последних прогнозов
 curl -s http://localhost:8080/api/v1/tickets \
   -H "Authorization: Bearer <ACCESS_TOKEN>"
 
-# 5. Настройка алерта на снижение цены
+# 5. Настройка алерта. Подставьте route_id из ответа создания вместо 1
 curl -s -X PUT http://localhost:8080/api/v1/alerts/1 \
   -H "Authorization: Bearer <ACCESS_TOKEN>" \
   -H "Content-Type: application/json" \
@@ -189,25 +201,7 @@ curl -s -X PUT http://localhost:8080/api/v1/alerts/1 \
 
 ## 5. Локальный запуск автотестов
 
-```bash
-# Backend (Go)
-cd backend
-go test -v -count=1 ./...
-
-# Frontend (React / Vitest / TypeScript)
-cd frontend
-npm ci
-npm run typecheck
-npm run test
-npm run build
-
-# Scripts (Python / pytest / ruff)
-cd ..
-python -m pytest -v scripts/tests
-python -m ruff check scripts
-```
-
----
+Команды и требования к локальным зависимостям собраны в разделе [Unit-тестирование](development.md#unit-тестирование).
 
 ## 6. Безопасность контейнеров
 
