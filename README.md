@@ -32,9 +32,10 @@
 |---|---|
 | [backend](backend) | Go, Gin, pgx, JWT и Argon2id. REST API, бизнес-правила и операции с PostgreSQL 16. |
 | [frontend](frontend/README.md) | React, TypeScript, Vite и Nginx. Интерфейс маршрутов, алертов и профиля. |
+| [ml](ml/README.md) | Python 3.12, scikit-learn, FastAPI. Градиентный бустинг, логирование accuracy и сервис `POST /predict` для backend. |
 | [scripts](scripts/README.md) | Python 3.12. Опрос Aviasales / Travelpayouts Data API, загрузка снимков через backend и подготовка CSV. |
 
-PostgreSQL хранит историю наблюдений, отдельную витрину текущих предложений, прогнозы и учётные записи. Клиент ML реализован в backend, а обученная модель и её сервер не входят в репозиторий. См. [C4, схему БД и масштабирование](docs/architecture.md), [модель нагрузки](docs/load.md) и [контракт HTTP API](docs/api.md).
+PostgreSQL хранит историю наблюдений, отдельную витрину текущих предложений, прогнозы и учётные записи. Клиент ML реализован в backend, обученная модель и её сервер находятся в [ml](ml/README.md). См. [C4, схему БД и масштабирование](docs/architecture.md), [модель нагрузки](docs/load.md) и [контракт HTTP API](docs/api.md).
 
 ## 4. Кодирование и отладка
 
@@ -50,7 +51,14 @@ Go-тесты проверяют валидацию конфигурации, п
 
 ## 7. Сборка
 
-Проект запускается тремя отдельными конфигурациями Docker Compose. Из корня репозитория подготовьте настройки по [руководству](docs/deployment.md), затем выполните команды по порядку.
+Весь проект (PostgreSQL, backend, ML-сервис, frontend, сборщик) запускается одной командой из корня:
+
+```bash
+cp .env.example .env     # впишите AVIASALES_API_TOKEN
+docker compose up --build -d
+```
+
+Сайт: `http://localhost:3000`. Ниже — запуск по модулям отдельными конфигурациями Docker Compose. Из корня репозитория подготовьте настройки по [руководству](docs/deployment.md), затем выполните команды по порядку.
 
 ```bash
 (cd backend && docker compose up --build -d)

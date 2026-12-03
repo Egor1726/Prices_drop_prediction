@@ -1,0 +1,30 @@
+# Start the backend first (cd backend && docker compose up -d), then:
+#   cd ml && cp .env.example .env && docker compose up --build -d
+# The service joins the backend network under the name `ml-service`, so in backend/.env:
+#   ML_SERVICE_URL=http://ml-service:8000
+services:
+  ml-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: pdp_ml
+    restart: unless-stopped
+    environment:
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-ml-api-key-24chars}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "127.0.0.1:${ML_PORT:-8000}:8000"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=16m
+    networks:
+      - default
+
+networks:
+  default:
+    name: ${BACKEND_NETWORK:-backend_default}
+    external: true

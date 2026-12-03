@@ -214,6 +214,11 @@ INSERT INTO airports (iata_code, name, city_code, country_code, time_zone, lat, 
     ('IST', 'Istanbul Airport', 'IST', 'TR', 'Europe/Istanbul', 41.2753, 28.7519),
     ('AYT', 'Antalya Airport', 'AYT', 'TR', 'Europe/Istanbul', 36.8987, 30.8005),
     ('DXB', 'Dubai International Airport', 'DXB', 'AE', 'Asia/Dubai', 25.2532, 55.3657)
+    ('MOW', 'Moscow (all airports)', 'MOW', 'RU', 'Europe/Moscow', 55.7558, 37.6173),
+    ('STW', 'Stavropol Shpakovskoye Airport', 'STW', 'RU', 'Europe/Moscow', 45.1092, 42.1128),
+    ('ABA', 'Abakan Airport', 'ABA', 'RU', 'Asia/Krasnoyarsk', 53.7400, 91.3850),
+    ('IJK', 'Izhevsk Airport', 'IJK', 'RU', 'Europe/Samara', 56.8281, 53.4575)
+
 ON CONFLICT (iata_code) DO NOTHING;
 
 INSERT INTO model_version (name, horizon_days, drop_pct, is_production)

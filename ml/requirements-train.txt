@@ -1,0 +1,7 @@
+-r requirements.txt
+# training / EDA / tests
+matplotlib
+seaborn
+ydata-profiling
+pytest
+httpx

@@ -1,0 +1,9 @@
+# inference service (what the Docker image installs)
+fastapi>=0.115
+uvicorn>=0.30
+pydantic>=2.7
+numpy>=2.0
+pandas>=2.2
+# artifacts in ml/artifacts were trained with this exact version; pickles are version-sensitive
+scikit-learn==1.9.1
+joblib>=1.4

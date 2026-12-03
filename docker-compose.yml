@@ -1,0 +1,142 @@
+# Whole project as a site with ONE command (from the repository root):
+#   cp .env.example .env      # then put your AVIASALES_API_TOKEN into .env
+#   docker compose up --build -d
+#   open http://localhost:3000
+#
+# postgres -> backend (Go) -> ml-service (Python, ml/) ; frontend (nginx) proxies /api to backend ;
+# collector pulls prices from Aviasales and pushes them to the backend.
+name: prices-drop
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: pdp_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-prices_drop}
+      POSTGRES_USER: ${POSTGRES_USER:-pdp_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pdp_dev_password_change_me}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pdp_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pdp_user} -d ${POSTGRES_DB:-prices_drop}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  ml-service:
+    build:
+      context: ./ml
+      dockerfile: Dockerfile
+    container_name: pdp_ml
+    restart: unless-stopped
+    environment:
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-ml-api-key-24chars}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "127.0.0.1:${ML_PORT:-8000}:8000"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=16m
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: pdp_backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ml-service:
+        condition: service_started   # the site still works if ML is down (only "refresh prediction" fails)
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8080}:8080"
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      SERVER_ADDR: ":8080"
+      DATABASE_URL: postgres://${POSTGRES_USER:-pdp_user}:${POSTGRES_PASSWORD:-pdp_dev_password_change_me}@postgres:5432/${POSTGRES_DB:-prices_drop}?sslmode=disable
+      JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-change-in-production-32chars}
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-ml-api-key-24chars}
+      ML_SERVICE_URL: http://ml-service:8000
+      DEFAULT_HORIZON_DAYS: ${DEFAULT_HORIZON_DAYS:-60}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:5173}
+      MAX_ANALYZED_FLIGHTS: ${MAX_ANALYZED_FLIGHTS:-5}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/readyz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=16m
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: pdp_frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-3000}:8080"
+    environment:
+      API_UPSTREAM: backend:8080
+    security_opt:
+      - no-new-privileges:true
+
+  collector:
+    build:
+      context: ./scripts
+      dockerfile: Dockerfile
+    container_name: pdp_collector
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      AVIASALES_API_TOKEN: ${AVIASALES_API_TOKEN:?put AVIASALES_API_TOKEN into .env (see .env.example)}
+      AVIASALES_BASE_URL: ${AVIASALES_BASE_URL:-https://api.travelpayouts.com}
+      AVIASALES_ROUTES: ${AVIASALES_ROUTES:-LED:MOW,SVO:AER}
+      AUTO_DISCOVER_ROUTES: "true"
+      BACKEND_URL: http://backend:8080
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-ml-api-key-24chars}
+      POLL_INTERVAL: ${POLL_INTERVAL:-3h}
+      AVIASALES_MONTHS: ${AVIASALES_MONTHS:-3}
+      AVIASALES_CURRENCY: ${AVIASALES_CURRENCY:-rub}
+      AVIASALES_ONE_WAY: ${AVIASALES_ONE_WAY:-true}
+      AVIASALES_LIMIT: ${AVIASALES_LIMIT:-1000}
+      AVIASALES_MAX_ROUTES: ${AVIASALES_MAX_ROUTES:-5}
+      REQUEST_PAUSE_SECONDS: ${REQUEST_PAUSE_SECONDS:-0.25}
+      OUTPUT_JSONL_PATH: /data/price_observations.jsonl
+      OUTPUT_CSV_PATH: /data/observations.csv
+      CSV_DEDUPE_MODE: ${CSV_DEDUPE_MODE:-min_price}
+      CSV_ONLY_ACTUAL: ${CSV_ONLY_ACTUAL:-true}
+      CSV_MIN_DAYS_TO_DEPARTURE: ${CSV_MIN_DAYS_TO_DEPARTURE:-0}
+      CSV_MAX_DAYS_TO_DEPARTURE: ${CSV_MAX_DAYS_TO_DEPARTURE:-60}
+      RUN_ONCE: ${RUN_ONCE:-false}
+    volumes:
+      - ./scripts/data:/data      # observations.csv for ML training lands here
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=16m
+
+volumes:
+  pdp_pgdata:

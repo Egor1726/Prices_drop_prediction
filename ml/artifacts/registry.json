@@ -1,0 +1,66 @@
+{
+  "trained_at": "20261202T211202Z",
+  "features": [
+    "price",
+    "log_price",
+    "transfers",
+    "days_to_departure",
+    "depart_dayofweek",
+    "depart_month",
+    "is_weekend_departure",
+    "observed_dayofweek",
+    "n_prev_days",
+    "days_since_prev",
+    "price_change_prev",
+    "price_vs_min_so_far",
+    "price_vs_max_so_far",
+    "price_vs_route_median",
+    "route"
+  ],
+  "models": [
+    {
+      "horizon_days": 7,
+      "file": "gb_7d.joblib",
+      "model_name": "gb-7d-20261202",
+      "drop_pct": 0.05,
+      "threshold": 0.5,
+      "split": "group",
+      "n_rows": 117,
+      "test_accuracy": 0.7666666666666667,
+      "test_majority_baseline": 0.8
+    },
+    {
+      "horizon_days": 14,
+      "file": "gb_14d.joblib",
+      "model_name": "gb-14d-20261202",
+      "drop_pct": 0.05,
+      "threshold": 0.5,
+      "split": "group",
+      "n_rows": 117,
+      "test_accuracy": 0.7666666666666667,
+      "test_majority_baseline": 0.8
+    },
+    {
+      "horizon_days": 30,
+      "file": "gb_30d.joblib",
+      "model_name": "gb-30d-20261202",
+      "drop_pct": 0.05,
+      "threshold": 0.5,
+      "split": "group",
+      "n_rows": 117,
+      "test_accuracy": 0.7666666666666667,
+      "test_majority_baseline": 0.8
+    },
+    {
+      "horizon_days": 60,
+      "file": "gb_60d.joblib",
+      "model_name": "gb-60d-20261202",
+      "drop_pct": 0.05,
+      "threshold": 0.5,
+      "split": "group",
+      "n_rows": 117,
+      "test_accuracy": 0.7666666666666667,
+      "test_majority_baseline": 0.8
+    }
+  ]
+}

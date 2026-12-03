@@ -1,11 +1,12 @@
 # Документация по сборке, настройке и запуску сервиса
 
-Сервис состоит из трёх независимых Docker-модулей (`backend/`, `frontend/`, `scripts/`), взаимодействующих по HTTP:
+Весь проект поднимается одной командой из корня (`cp .env.example .env && docker compose up --build -d`, сайт на `http://localhost:3000`). Ниже описан запуск по отдельности: Docker-модули `backend/`, `frontend/`, `scripts/`, `ml/` взаимодействуют по HTTP:
 
 | Модуль | Контейнеры | Порт на хосте | Назначение |
 |---|---|---|---|
 | `backend/` | `pdp_postgres`, `pdp_backend` | `127.0.0.1:5432`, `:8080` | PostgreSQL 16 и REST API на Go + Gin |
 | `frontend/` | `pdp_frontend` | `:3000` | React SPA + Nginx reverse proxy (`/api/` -> бэкенд) |
+| `ml/` | `pdp_ml` | `127.0.0.1:8000` | Python ML-сервис прогноза (`POST /predict`) |
 | `scripts/` | `pdp_collector` | — (том `collector_data:/data`) | Периодический опрос Aviasales API, push в бэкенд и экспорт CSV |
 
 ---
@@ -88,7 +89,7 @@ curl -f http://localhost:3000/readyz
 
 `ML_REQUEST_TIMEOUT` (5 с), `ACCESS_TOKEN_TTL` (15 мин), `REFRESH_TOKEN_TTL` (7 суток), `AUTH_RATE_LIMIT_RPS` / `AUTH_RATE_LIMIT_BURST` (1 / 10) и `API_RATE_LIMIT_RPS` / `API_RATE_LIMIT_BURST` (10 / 30) читаются Go-процессом. Штатный Compose их не передаёт, поэтому запись в `.env` сама по себе не переопределяет значения. Ограничения действуют по IP. Для прямого запуска Go доступны также настройки таймаутов HTTP, доверенных прокси, пула PostgreSQL, максимального тела и параметров JWT из [config.go](../backend/internal/config/config.go).
 
-ML-сервер в Compose отсутствует. Шаблон backend содержит пример `http://ml-service:8000`; замените его адресом доступного сервера или оставьте значение пустым. Для Pull используйте `ML_SERVICE_URL`, доступный из контейнера backend. Штатный Compose backend не добавляет запись `host.docker.internal` на Linux, поэтому адрес внешнего сервиса должен разрешаться и маршрутизироваться в его окружении. Для демонстрации без ML оставьте настройку пустой. В таком режиме работают другие операции, а запрос обновления прогноза вернёт 502.
+ML-сервис находится в [ml/](../ml/README.md) и входит в корневой `docker-compose.yml` под именем `ml-service` (там `ML_SERVICE_URL=http://ml-service:8000` задаётся автоматически). При запуске модулей по отдельности поднимите `ml/docker-compose.yml` после backend: он подключается к сети `backend_default`, и значение `http://ml-service:8000` из шаблона backend работает как есть. Без ML оставьте `ML_SERVICE_URL` пустым: остальные операции работают, а запрос обновления прогноза вернёт 502.
 
 ### `frontend/.env`
 

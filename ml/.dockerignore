@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+logs/
+tests/
+*.md
+Dockerfile
+docker-compose.yml
+.dockerignore
+.env
+.env.*
