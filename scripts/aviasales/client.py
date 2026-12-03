@@ -291,14 +291,24 @@ def push_observations_to_backend(
             },
             method="POST",
         )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
-                if 200 <= resp.status < 300:
-                    sent += 1
-                else:
-                    failed += 1
-        except urllib.error.URLError:
+        ok = False
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+                    ok = 200 <= resp.status < 300
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code == 429 and attempt < 2:
+                    time.sleep(1.0)  # rate limited by the backend: wait and retry
+                    continue
+                break
+            except urllib.error.URLError:
+                break
+        if ok:
+            sent += 1
+        else:
             failed += 1
+        time.sleep(0.12)  # stay under the backend limit of 10 requests per second
 
     return sent, failed
 
