@@ -1,6 +1,7 @@
 import type {
   Airport,
   AlertStatus,
+  AvailableDatesResponse,
   AuthTokens,
   Prediction,
   TicketDetails,
@@ -177,12 +178,26 @@ export const apiClient = {
     });
   },
 
-  getTicketDetails(routeId: number, historyLimit = 60, horizonDays?: number) {
+  /**
+   * Route details. With `departDate` (YYYY-MM-DD) everything is about that one flight: its price history,
+   * the cheapest offer and the prediction for (departDate, horizonDays).
+   */
+  getTicketDetails(routeId: number, historyLimit = 60, horizonDays?: number, departDate?: string, stops?: number) {
     const params = new URLSearchParams({ history_limit: String(historyLimit) });
     if (horizonDays !== undefined && horizonDays > 0) {
       params.set('horizon_days', String(horizonDays));
     }
+    if (departDate) {
+      params.set('depart_date', departDate);
+    }
+    if (stops !== undefined) {
+      params.set('stops', String(stops));
+    }
     return request<TicketDetails>(`/api/v1/tickets/${routeId}?${params.toString()}`);
+  },
+
+  getAvailableDates(routeId: number) {
+    return request<AvailableDatesResponse>(`/api/v1/tickets/${routeId}/available-dates`);
   },
 
   deleteRoute(routeId: number) {
@@ -191,10 +206,15 @@ export const apiClient = {
     });
   },
 
-  refreshPrediction(routeId: number, horizonDays = 60) {
+  /** Predicts a price drop for ONE flight: the cheapest offer of `departDate` (or the given stops variant). */
+  refreshPrediction(routeId: number, payload: { departDate: string; horizonDays: number; stops?: number }) {
     return request<{ prediction: Prediction }>(`/api/v1/tickets/${routeId}/prediction/refresh`, {
       method: 'POST',
-      body: JSON.stringify({ horizon_days: horizonDays }),
+      body: JSON.stringify({
+        depart_date: payload.departDate,
+        horizon_days: payload.horizonDays,
+        ...(payload.stops !== undefined ? { stops: payload.stops } : {}),
+      }),
     });
   },
 
@@ -204,7 +224,13 @@ export const apiClient = {
 
   upsertAlert(
     routeId: number,
-    payload: { target_price?: number | null; min_probability: number; is_enabled: boolean },
+    payload: {
+      depart_date: string;
+      horizon_days: number;
+      target_price?: number | null;
+      min_probability: number;
+      is_enabled: boolean;
+    },
   ) {
     return request<{ alert: WatchlistAlert }>(`/api/v1/alerts/${routeId}`, {
       method: 'PUT',
@@ -212,8 +238,9 @@ export const apiClient = {
     });
   },
 
-  deleteAlert(routeId: number) {
-    return request<{ status: string }>(`/api/v1/alerts/${routeId}`, {
+  deleteAlert(routeId: number, departDate: string, horizonDays: number) {
+    const params = new URLSearchParams({ depart_date: departDate, horizon_days: String(horizonDays) });
+    return request<{ status: string }>(`/api/v1/alerts/${routeId}?${params.toString()}`, {
       method: 'DELETE',
     });
   },

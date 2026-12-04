@@ -104,7 +104,7 @@ func (r *FlightRepo) ListActiveOverview(ctx context.Context, limit int) ([]domai
 		SELECT
 			tr.route_id, tr.origin, tr.destination, tr.is_active, tr.added_at,
 			lp.depart_date, lp.stops, lp.price::double precision, lp.currency, lp.airline, lp.departure_at, lp.observed_date, lp.link,
-			p.prediction_id, p.predicted_at, p.model_id, mv.name, p.observed_date, p.depart_date, p.stops, p.price_now::double precision, p.horizon_days, p.p_drop::double precision
+			p.prediction_id, p.predicted_at, p.model_id, mv.name, p.observed_date, p.depart_date, p.stops, p.price_now::double precision, p.horizon_days, p.effective_horizon_days, p.p_drop::double precision
 		FROM tracked_route tr
 		LEFT JOIN LATERAL (
 			SELECT depart_date, stops, price, currency, airline, departure_at, observed_date, link
@@ -114,7 +114,7 @@ func (r *FlightRepo) ListActiveOverview(ctx context.Context, limit int) ([]domai
 			LIMIT 1
 		) lp ON TRUE
 		LEFT JOIN LATERAL (
-			SELECT prediction_id, predicted_at, model_id, observed_date, depart_date, stops, price_now, horizon_days, p_drop
+			SELECT prediction_id, predicted_at, model_id, observed_date, depart_date, stops, price_now, horizon_days, effective_horizon_days, p_drop
 			FROM predictions_log
 			WHERE route_id = tr.route_id
 			ORDER BY predicted_at DESC
@@ -142,7 +142,7 @@ func (r *FlightRepo) ListActiveOverview(ctx context.Context, limit int) ([]domai
 
 		var pID *int64
 		var pAt, pObsDate, pDepDate *time.Time
-		var pModelID, pHorizon *int
+		var pModelID, pHorizon, pEffHorizon *int
 		var pModelName *string
 		var pStops *int16
 		var pPriceNow, pDrop *float64
@@ -150,7 +150,7 @@ func (r *FlightRepo) ListActiveOverview(ctx context.Context, limit int) ([]domai
 		if err := rows.Scan(
 			&rt.RouteID, &rt.Origin, &rt.Destination, &rt.IsActive, &rt.AddedAt,
 			&lpDepart, &lpStops, &lpPrice, &lpCurrency, &lpAirline, &lpDepartureAt, &lpObserved, &lpLink,
-			&pID, &pAt, &pModelID, &pModelName, &pObsDate, &pDepDate, &pStops, &pPriceNow, &pHorizon, &pDrop,
+			&pID, &pAt, &pModelID, &pModelName, &pObsDate, &pDepDate, &pStops, &pPriceNow, &pHorizon, &pEffHorizon, &pDrop,
 		); err != nil {
 			return nil, fmt.Errorf("scan route overview: %w", err)
 		}
@@ -169,20 +169,21 @@ func (r *FlightRepo) ListActiveOverview(ctx context.Context, limit int) ([]domai
 				Link:         derefString(lpLink),
 			}
 		}
-		if pID != nil && pAt != nil && pModelID != nil && pObsDate != nil && pDepDate != nil && pStops != nil && pPriceNow != nil && pHorizon != nil && pDrop != nil {
+		if pID != nil && pAt != nil && pModelID != nil && pObsDate != nil && pDepDate != nil && pStops != nil && pPriceNow != nil && pHorizon != nil && pEffHorizon != nil && pDrop != nil {
 			item.LatestPrediction = &domain.Prediction{
-				PredictionID:  *pID,
-				PredictedAt:   *pAt,
-				ModelID:       *pModelID,
-				ModelName:     derefString(pModelName),
-				ObservedDate:  *pObsDate,
-				RouteID:       rt.RouteID,
-				DepartDate:    *pDepDate,
-				Stops:         *pStops,
-				PriceNow:      *pPriceNow,
-				HorizonDays:   *pHorizon,
-				PDrop:         *pDrop,
-				DropPredicted: *pDrop >= 0.5,
+				PredictionID:         *pID,
+				PredictedAt:          *pAt,
+				ModelID:              *pModelID,
+				ModelName:            derefString(pModelName),
+				ObservedDate:         *pObsDate,
+				RouteID:              rt.RouteID,
+				DepartDate:           *pDepDate,
+				Stops:                *pStops,
+				PriceNow:             *pPriceNow,
+				HorizonDays:          *pHorizon,
+				EffectiveHorizonDays: *pEffHorizon,
+				PDrop:                *pDrop,
+				DropPredicted:        *pDrop >= 0.5,
 			}
 		}
 		result = append(result, item)
@@ -233,6 +234,7 @@ func (r *FlightRepo) ListLatestPrices(ctx context.Context, routeID int, limit in
 		SELECT route_id, depart_date, stops, price::double precision, currency, airline, departure_at, observed_date, link
 		FROM latest_price
 		WHERE route_id = $1
+		  AND depart_date >= (NOW() AT TIME ZONE 'UTC')::date
 		ORDER BY depart_date ASC, stops ASC
 		LIMIT $2`
 
@@ -255,6 +257,93 @@ func (r *FlightRepo) ListLatestPrices(ctx context.Context, routeID int, limit in
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate latest prices: %w", err)
+	}
+	return out, nil
+}
+
+func (r *FlightRepo) GetCheapestLatestPrice(ctx context.Context, routeID int, departDate time.Time, stops *int16) (domain.LatestPrice, error) {
+	const query = `
+		SELECT route_id, depart_date, stops, price::double precision, currency, airline, departure_at, observed_date, link
+		FROM latest_price
+		WHERE route_id = $1
+		  AND depart_date = $2::date
+		  AND ($3::smallint IS NULL OR stops = $3::smallint)
+		ORDER BY price ASC, stops ASC
+		LIMIT 1`
+
+	var lp domain.LatestPrice
+	err := r.pool.QueryRow(ctx, query, routeID, departDate, stops).Scan(
+		&lp.RouteID, &lp.DepartDate, &lp.Stops, &lp.Price, &lp.Currency,
+		&lp.Airline, &lp.DepartureAt, &lp.ObservedDate, &lp.Link,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.LatestPrice{}, domain.ErrNotFound
+		}
+		return domain.LatestPrice{}, fmt.Errorf("get cheapest latest price: %w", err)
+	}
+	return lp, nil
+}
+
+func (r *FlightRepo) ListAvailableDates(ctx context.Context, routeID int, after time.Time) ([]domain.AvailableDate, error) {
+	const query = `
+		SELECT DISTINCT ON (depart_date)
+		       depart_date, stops, price::double precision, currency, airline, observed_date
+		FROM latest_price
+		WHERE route_id = $1 AND depart_date > $2::date
+		ORDER BY depart_date ASC, price ASC, stops ASC`
+
+	rows, err := r.pool.Query(ctx, query, routeID, after)
+	if err != nil {
+		return nil, fmt.Errorf("list available dates: %w", err)
+	}
+	defer rows.Close()
+
+	var out []domain.AvailableDate
+	for rows.Next() {
+		var d domain.AvailableDate
+		if err := rows.Scan(&d.DepartDate, &d.Stops, &d.MinPrice, &d.Currency, &d.Airline, &d.ObservedDate); err != nil {
+			return nil, fmt.Errorf("scan available date: %w", err)
+		}
+		out = append(out, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate available dates: %w", err)
+	}
+	return out, nil
+}
+
+func (r *FlightRepo) ListRouteDaySnapshots(ctx context.Context, routeID int, limit int) ([]domain.PriceSnapshot, error) {
+	const query = `
+		SELECT observed_date, observed_at, run_id, route_id, depart_date, return_date,
+		       stops, price::double precision, currency, market, airline, flight_number,
+		       departure_at, duration_min, found_at, link, source
+		FROM price_snapshot
+		WHERE route_id = $1
+		  AND observed_date = (SELECT MAX(observed_date) FROM price_snapshot WHERE route_id = $1)
+		ORDER BY depart_date ASC, stops ASC
+		LIMIT $2`
+
+	rows, err := r.pool.Query(ctx, query, routeID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list route day snapshots: %w", err)
+	}
+	defer rows.Close()
+
+	var out []domain.PriceSnapshot
+	for rows.Next() {
+		var s domain.PriceSnapshot
+		if err := rows.Scan(
+			&s.ObservedDate, &s.ObservedAt, &s.RunID, &s.RouteID, &s.DepartDate, &s.ReturnDate,
+			&s.Stops, &s.Price, &s.Currency, &s.Market, &s.Airline, &s.FlightNumber,
+			&s.DepartureAt, &s.DurationMin, &s.FoundAt, &s.Link, &s.Source,
+		); err != nil {
+			return nil, fmt.Errorf("scan route day snapshot: %w", err)
+		}
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate route day snapshots: %w", err)
 	}
 	return out, nil
 }

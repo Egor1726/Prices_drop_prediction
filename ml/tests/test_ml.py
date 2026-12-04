@@ -7,11 +7,12 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from ml import train_gb
 from ml.dataset import TARGET, add_target, assign_run_id, build_dataset, to_flight_runs
-from ml.features import ALL_FEATURES, history_features, row_features
-from ml.predictor import PredictionInputError, Predictor
+from ml.features import ALL_FEATURES, effective_horizon, history_features, row_features
+from ml.predictor import LoadedModel, PredictionInputError, Predictor
 
 
 def synthetic_csv(path: Path) -> None:
@@ -79,12 +80,60 @@ def test_train_then_predict_roundtrip():
         assert 0.0 <= out2["p_drop"] <= 1.0
         # horizon routing
         assert pred.pick_model(5).horizon_days == 7 and pred.pick_model(100).horizon_days == 30
-        # departed flight is still scored (backend may send a stale depart_date)
-        assert 0.0 <= pred.predict({**payload, "depart_date": "2026-12-01"})["p_drop"] <= 1.0
+        assert out["effective_horizon_days"] == 12  # 14 requested, flight leaves in 12 days
+        # a flight that already departed (or leaves today) cannot be scored
         # invalid input
-        for bad in ({**payload, "price_now": 0}, {**payload, "depart_date": "nope"}, {**payload, "origin": ""}):
-            try:
+        for bad in ({**payload, "price_now": 0}, {**payload, "depart_date": "nope"}, {**payload, "origin": ""},
+                    {**payload, "depart_date": "2026-12-01"}, {**payload, "depart_date": "2026-12-03"}):
+            with pytest.raises(PredictionInputError):
                 pred.predict(bad)
-            except PredictionInputError:
-                continue
-            raise AssertionError(f"expected PredictionInputError for {bad}")
+
+        # early stopping: horizon 60 but only 10 days left -> effective 10, nearest model of (7, 30) is 7
+        short = pred.predict({**payload, "depart_date": "2026-12-13", "horizon_days": 60})
+        assert short["horizon_days"] == 60 and short["effective_horizon_days"] == 10
+        assert short["model_horizon_days"] == 7
+        # plenty of time left -> the window is not shortened
+        far = pred.predict({**payload, "depart_date": "2027-03-01", "horizon_days": 30})
+        assert far["effective_horizon_days"] == 30 and far["model_horizon_days"] == 30
+
+
+def _fake_predictor(horizons=(7, 14, 30, 60)) -> Predictor:
+    p = object.__new__(Predictor)
+    p.models = {h: LoadedModel(horizon_days=h, model_name=f"gb-{h}d", threshold=0.5, pipeline=None) for h in horizons}
+    return p
+
+
+def test_effective_horizon_and_model_switching():
+    assert effective_horizon(60, 31) == 31 and effective_horizon(7, 31) == 7 and effective_horizon(14, 14) == 14
+    p = _fake_predictor()
+    # the alert scenario: 11 days to departure -> 14d model, one day later (10 days) -> 7d model
+    assert p.pick_model(effective_horizon(14, 11)).horizon_days == 14
+    assert p.pick_model(effective_horizon(14, 10)).horizon_days == 7
+    # requested 60 on a flight 31 days away behaves like a 31-day window -> the 30d model
+    assert p.pick_model(effective_horizon(60, 31)).horizon_days == 30
+    assert p.pick_model(effective_horizon(60, 90)).horizon_days == 60
+
+
+def test_window_features_mirror_early_stopping():
+    kw = dict(route="LED-MOW", price=3000.0, stops=0, flight_history=[], same_day_route_prices=[])
+    far = row_features(depart_date=date(2027, 3, 1), obs_date=date(2026, 12, 3), horizon_days=30, **kw)
+    assert far["window_days"] == 30 and far["window_truncated"] == 0
+    near = row_features(depart_date=date(2026, 12, 13), obs_date=date(2026, 12, 3), horizon_days=30, **kw)
+    assert near["window_days"] == 10 and near["window_truncated"] == 1
+
+
+def test_target_window_stops_at_departure():
+    """A price drop AFTER the flight left must not count, even if it is inside the horizon."""
+    rows = [
+        # flight departs 2026-12-04; price stays flat until departure, a "drop" only exists after it
+        ("2026-12-01T10:00:00+00:00", 100.0), ("2026-12-03T10:00:00+00:00", 100.0),
+        ("2026-12-10T10:00:00+00:00", 50.0),
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        csv = Path(tmp) / "obs.csv"
+        pd.DataFrame([{"fetched_at": ts, "route": "LED-MOW", "depart_date": "2026-12-04", "transfers": 0,
+                       "price": price} for ts, price in rows]).to_csv(csv, index=False)
+        ds = build_dataset(str(csv), horizon_days=60, drop_pct=0.05)
+        first = ds[ds["run_time"] == pd.Timestamp("2026-12-01T10:00:00+00:00")].iloc[0]
+        assert first[TARGET] == 0  # without the cut at the departure date this would be 1
+        assert first["window_days"] == 3 and first["window_truncated"] == 1

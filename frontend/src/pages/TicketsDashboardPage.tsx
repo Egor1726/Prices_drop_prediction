@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, BellPlus, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { ArrowRight, CalendarSearch, Plus, Trash2 } from 'lucide-react';
 import { ApiError, apiClient } from '../api/client';
 import { ProbabilityBadge } from '../components/ProbabilityBadge';
 import type { Airport, TicketOverview } from '../types/api';
@@ -13,7 +13,6 @@ export function TicketsDashboardPage() {
   const [maxFlights, setMaxFlights] = useState(5);
   const [origin, setOrigin] = useState('SVO');
   const [destination, setDestination] = useState('LED');
-  const [horizonDays, setHorizonDays] = useState(60);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
@@ -68,35 +67,6 @@ export function TicketsDashboardPage() {
     }
   };
 
-  const handleRefreshPrediction = async (routeId: number) => {
-    setBusyId(routeId);
-    setError('');
-    setNotice('');
-    try {
-      await apiClient.refreshPrediction(routeId, horizonDays);
-      setNotice(`Прогноз ML на ${horizonDays} дн. успешно обновлён`);
-      await loadData();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Сервис ML временно недоступен');
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleQuickAlert = async (routeId: number) => {
-    setBusyId(routeId);
-    setError('');
-    setNotice('');
-    try {
-      await apiClient.upsertAlert(routeId, { min_probability: 0.7, is_enabled: true });
-      setNotice('Алерт создан (порог вероятности 70%)');
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Не удалось создать алерт');
-    } finally {
-      setBusyId(null);
-    }
-  };
-
   const handleDeleteRoute = async (routeId: number) => {
     setBusyId(routeId);
     setError('');
@@ -118,27 +88,11 @@ export function TicketsDashboardPage() {
         <div>
           <h1 className="page-title">Анализ цен на авиабилеты</h1>
           <p className="page-subtitle">
-            Вероятность снижения цены на выбранном горизонте (1–365 дней) по данным скрапера и ML-модели
+            Вероятность снижения цены конкретного рейса: выберите дату вылета и период прогноза (7, 14, 30 или 60 дней) на странице маршрута
           </p>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-          <div className="field" style={{ minWidth: '175px' }}>
-            <label htmlFor="dashboard-horizon">Горизонт прогноза</label>
-            <select
-              id="dashboard-horizon"
-              className="select"
-              value={horizonDays}
-              onChange={(e) => setHorizonDays(Number(e.target.value))}
-            >
-              <option value={7}>7 дней (неделя)</option>
-              <option value={14}>14 дней (2 недели)</option>
-              <option value={30}>30 дней (месяц)</option>
-              <option value={60}>60 дней (2 месяца)</option>
-              <option value={90}>90 дней (3 месяца)</option>
-            </select>
-          </div>
-
           <div className="mvp-meter" aria-label="Лимит MVP маршрутов">
           <div>
             <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>
@@ -244,31 +198,22 @@ export function TicketsDashboardPage() {
 
               <div>
                 <ProbabilityBadge prediction={latest_prediction} />
+                {latest_prediction && (
+                  <div className="muted" style={{ marginTop: '0.35rem' }}>
+                    Прогноз для рейса {formatDate(latest_prediction.depart_date)}
+                  </div>
+                )}
               </div>
 
               <div className="card-actions">
-                <Link to={`/tickets/${route.route_id}`} className="btn btn-secondary btn-sm">
-                  Подробнее
+                <Link
+                  to={`/tickets/${route.route_id}`}
+                  className="btn btn-primary btn-sm"
+                  title="Выбрать дату вылета и период прогноза"
+                >
+                  <CalendarSearch size={14} />
+                  <span>Выбрать дату и прогноз</span>
                 </Link>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  disabled={busyId === route.route_id}
-                  onClick={() => handleRefreshPrediction(route.route_id)}
-                >
-                  <RefreshCw size={14} />
-                  <span>Прогноз ML</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  disabled={busyId === route.route_id}
-                  onClick={() => handleQuickAlert(route.route_id)}
-                  title="Отслеживать снижение цены"
-                >
-                  <BellPlus size={14} />
-                  <span>Алерт</span>
-                </button>
                 <button
                   type="button"
                   className="btn btn-danger btn-sm"

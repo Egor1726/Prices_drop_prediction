@@ -108,18 +108,31 @@ type ModelVersion struct {
 }
 
 type Prediction struct {
-	PredictionID  int64     `json:"prediction_id"`
-	PredictedAt   time.Time `json:"predicted_at"`
-	ModelID       int       `json:"model_id"`
-	ModelName     string    `json:"model_name,omitempty"`
-	ObservedDate  time.Time `json:"observed_date"`
-	RouteID       int       `json:"route_id"`
-	DepartDate    time.Time `json:"depart_date"`
-	Stops         int16     `json:"stops"`
-	PriceNow      float64   `json:"price_now"`
-	HorizonDays   int       `json:"horizon_days"`
-	PDrop         float64   `json:"p_drop"`
-	DropPredicted bool      `json:"drop_predicted"`
+	PredictionID int64     `json:"prediction_id"`
+	PredictedAt  time.Time `json:"predicted_at"`
+	ModelID      int       `json:"model_id"`
+	ModelName    string    `json:"model_name,omitempty"`
+	ObservedDate time.Time `json:"observed_date"`
+	RouteID      int       `json:"route_id"`
+	DepartDate   time.Time `json:"depart_date"`
+	Stops        int16     `json:"stops"`
+	PriceNow     float64   `json:"price_now"`
+	// HorizonDays is the horizon the user asked for (7/14/30/60) and the key predictions are looked up by.
+	HorizonDays int `json:"horizon_days"`
+	// EffectiveHorizonDays = min(HorizonDays, days to departure at prediction time): the real window.
+	EffectiveHorizonDays int     `json:"effective_horizon_days"`
+	PDrop                float64 `json:"p_drop"`
+	DropPredicted        bool    `json:"drop_predicted"`
+}
+
+// AvailableDate is the cheapest current offer for one departure date (used by the date picker).
+type AvailableDate struct {
+	DepartDate   time.Time `json:"depart_date"`
+	Stops        int16     `json:"stops"`
+	MinPrice     float64   `json:"min_price"`
+	Currency     string    `json:"currency"`
+	Airline      string    `json:"airline"`
+	ObservedDate time.Time `json:"observed_date"`
 }
 
 type TicketOverview struct {
@@ -132,6 +145,8 @@ type WatchlistAlert struct {
 	ID             uuid.UUID `json:"id"`
 	UserID         uuid.UUID `json:"user_id"`
 	RouteID        int       `json:"route_id"`
+	DepartDate     time.Time `json:"depart_date"`
+	HorizonDays    int       `json:"horizon_days"`
 	TargetPrice    *float64  `json:"target_price,omitempty"`
 	MinProbability float64   `json:"min_probability"`
 	IsEnabled      bool      `json:"is_enabled"`
@@ -144,6 +159,11 @@ type AlertStatus struct {
 	Route            TrackedRoute   `json:"route"`
 	LatestPrice      *LatestPrice   `json:"latest_price,omitempty"`
 	LatestPrediction *Prediction    `json:"latest_prediction,omitempty"`
-	Triggered        bool           `json:"triggered"`
-	TriggerReason    string         `json:"trigger_reason,omitempty"`
+	// DaysToDeparture / EffectiveHorizonDays are recomputed on every read: as the flight gets closer the
+	// window shrinks and the alert moves to the model of a shorter horizon (e.g. 14d -> 7d).
+	DaysToDeparture      int    `json:"days_to_departure"`
+	EffectiveHorizonDays int    `json:"effective_horizon_days"`
+	Expired              bool   `json:"expired"`
+	Triggered            bool   `json:"triggered"`
+	TriggerReason        string `json:"trigger_reason,omitempty"`
 }

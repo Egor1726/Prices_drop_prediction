@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/KiRy6A/Prices_drop_prediction/internal/service"
 	"github.com/KiRy6A/Prices_drop_prediction/internal/transport/http/middleware"
@@ -17,6 +18,8 @@ func NewAlertsHandler(alerts *service.AlertService) *AlertsHandler {
 }
 
 type upsertAlertRequest struct {
+	DepartDate     string   `json:"depart_date"`
+	HorizonDays    int      `json:"horizon_days"`
 	TargetPrice    *float64 `json:"target_price"`
 	MinProbability *float64 `json:"min_probability"`
 	IsEnabled      *bool    `json:"is_enabled"`
@@ -63,6 +66,8 @@ func (h *AlertsHandler) Upsert(c *gin.Context) {
 	alert, err := h.alerts.UpsertAlert(c.Request.Context(), service.UpsertAlertInput{
 		UserID:         userID,
 		RouteID:        routeID,
+		DepartDate:     req.DepartDate,
+		HorizonDays:    req.HorizonDays,
 		TargetPrice:    req.TargetPrice,
 		MinProbability: minProb,
 		IsEnabled:      enabled,
@@ -84,7 +89,12 @@ func (h *AlertsHandler) Delete(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := h.alerts.DeleteAlert(c.Request.Context(), userID, routeID); err != nil {
+	horizonDays, err := strconv.Atoi(c.Query("horizon_days"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "horizon_days query param is required"})
+		return
+	}
+	if err := h.alerts.DeleteAlert(c.Request.Context(), userID, routeID, c.Query("depart_date"), horizonDays); err != nil {
 		respondDomainError(c, err)
 		return
 	}

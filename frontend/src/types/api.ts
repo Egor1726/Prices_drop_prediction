@@ -78,9 +78,28 @@ export interface Prediction {
   depart_date: string;
   stops: number;
   price_now: number;
+  /** Horizon the user asked for (7/14/30/60). */
   horizon_days: number;
+  /** Real window: min(horizon_days, days to departure at prediction time). */
+  effective_horizon_days: number;
   p_drop: number;
   drop_predicted: boolean;
+}
+
+/** Cheapest current offer for one future departure date (feeds the calendar). */
+export interface AvailableDate {
+  depart_date: string;
+  stops: number;
+  min_price: number;
+  currency: string;
+  airline: string;
+  observed_date: string;
+}
+
+export interface AvailableDatesResponse {
+  route_id: number;
+  dates: AvailableDate[];
+  allowed_horizons: number[];
 }
 
 export interface TicketOverview {
@@ -100,12 +119,18 @@ export interface TicketDetails {
   latest_prices: LatestPrice[];
   latest_prediction?: Prediction;
   price_history: PriceSnapshot[];
+  /** Present when a departure date was requested. */
+  selected_flight?: LatestPrice;
+  days_to_departure?: number;
+  effective_horizon_days?: number;
 }
 
 export interface WatchlistAlert {
   id: string;
   user_id: string;
   route_id: number;
+  depart_date: string;
+  horizon_days: number;
   target_price?: number;
   min_probability: number;
   is_enabled: boolean;
@@ -118,6 +143,11 @@ export interface AlertStatus {
   route: TrackedRoute;
   latest_price?: LatestPrice;
   latest_prediction?: Prediction;
+  days_to_departure: number;
+  /** min(horizon_days, days_to_departure), recomputed on every read. */
+  effective_horizon_days: number;
+  /** The flight already left: the alert is inactive. */
+  expired: boolean;
   triggered: boolean;
   trigger_reason?: string;
 }

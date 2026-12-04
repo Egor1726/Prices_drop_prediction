@@ -1,7 +1,10 @@
 """Framework-free inference logic (the FastAPI layer in app.py is a thin wrapper around it).
 
 Input = the JSON that the Go backend sends to ``POST /predict`` (see backend/internal/ml/client.go).
-Output = ``{p_drop, drop_predicted, horizon_days, model_name}``.
+Output = ``{p_drop, drop_predicted, horizon_days, effective_horizon_days, model_horizon_days, model_name}``.
+
+Early stopping: the observation window cannot extend past the departure date, so the model is chosen for
+``effective_horizon_days = min(horizon_days, days_to_departure)`` (nearest trained horizon, ties -> shorter).
 """
 from __future__ import annotations
 
@@ -16,7 +19,7 @@ from typing import Any
 import joblib
 import numpy as np
 
-from ml.features import row_features, to_frame
+from Prices_drop_prediction.ml.features import effective_horizon, row_features, to_frame
 
 logger = logging.getLogger("ml.predictor")
 
@@ -68,7 +71,10 @@ class Predictor:
         return sorted(self.models)
 
     def pick_model(self, horizon_days: int) -> LoadedModel:
-        """Exact horizon if trained, otherwise the nearest one (ties -> shorter horizon)."""
+        """Exact horizon if trained, otherwise the nearest one (ties -> shorter horizon).
+
+        e.g. with models 7/14/30/60: 11 days left -> 14d model, 10 days left -> 7d model.
+        """
         best = min(self.models, key=lambda h: (abs(h - horizon_days), h))
         return self.models[best]
 
@@ -93,9 +99,13 @@ class Predictor:
             _parse_date(payload["observed_date"], "observed_date") if payload.get("observed_date")
             else (today or datetime.now(timezone.utc).date())
         )
-        departed = depart_date < obs_date
-        if departed:  # backend picks the earliest row of latest_price, which may be a stale date
-            logger.warning("depart_date %s is before %s - scoring with days_to_departure=0", depart_date, obs_date)
+        days_to_departure = (depart_date - obs_date).days
+        if days_to_departure < 1:
+            raise PredictionInputError(
+                f"depart_date {depart_date} must be after the observation date {obs_date} (flight already departed or leaves today)")
+        # early stopping: never look past the departure date; the model is chosen for the REAL window
+        effective = effective_horizon(horizon, days_to_departure)
+        model = self.pick_model(effective)
 
         currency = str(payload.get("currency") or "RUB").upper()
         flight_history, all_points = [], []
@@ -118,15 +128,15 @@ class Predictor:
         row = row_features(
             route=f"{origin}-{destination}", price=price_now, stops=stops, depart_date=depart_date,
             obs_date=obs_date, flight_history=flight_history, same_day_route_prices=same_day,
+            horizon_days=model.horizon_days,
         )
-        row["days_to_departure"] = max(0, row["days_to_departure"])
-        model = self.pick_model(horizon)
         p = float(np.clip(model.pipeline.predict_proba(to_frame([row]))[0, 1], 0.0, 1.0))
         p = round(p, 4)
         return {
             "p_drop": p,
             "drop_predicted": p >= model.threshold,
             "horizon_days": horizon,                      # what the backend asked for
+            "effective_horizon_days": effective,          # min(horizon, days to departure)
             "model_horizon_days": model.horizon_days,     # horizon of the model that answered
             "model_name": model.model_name,
         }

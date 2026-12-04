@@ -142,6 +142,7 @@ erDiagram
         smallint stops
         numeric price_now
         int horizon_days
+        int effective_horizon_days
         real p_drop
     }
     users {
@@ -163,6 +164,8 @@ erDiagram
         uuid id PK
         uuid user_id FK
         int route_id FK
+        date depart_date
+        int horizon_days
         numeric target_price
         real min_probability
         boolean is_enabled
@@ -179,8 +182,8 @@ erDiagram
 | `tracked_route` | Общий список пар разных аэропортов. Создание сериализовано транзакционной advisory-блокировкой для проверки лимита. Деактивация сохраняет историю. |
 | `collection_run`, `collection_request`, `raw_response` | Таблицы учёта циклов, запросов и сырых ответов предусмотрены миграцией. Текущий Python-процесс хранит наблюдения в JSONL и не заполняет эти таблицы. |
 | `price_snapshot`, `latest_price` | Дневная история и витрина по комбинации направления, даты и пересадок. Цена положительна, число пересадок неотрицательно, код валюты состоит из трёх заглавных букв. Оба UPSERT выполняются атомарно. Повторный снимок за тот же UTC-день обновляет запись. |
-| `model_version`, `predictions_log` | Метаданные модели и журнал прогнозов. Горизонт 1–365, вероятность 0–1, цена прогноза неотрицательна. |
-| `users`, `refresh_tokens`, `watchlist_alerts` | Профиль и хеш пароля, хеши refresh-токенов и алерты. Роль ограничена `user/admin`, сочетание пользователя и маршрута уникально, цена алерта положительна или отсутствует, порог вероятности 0–1. |
+| `model_version`, `predictions_log` | Метаданные модели и журнал прогнозов. Прогноз относится к одному рейсу (`route_id` + `depart_date`). `horizon_days` — запрошенный горизонт (по нему прогноз ищется), `effective_horizon_days` — фактическое окно `min(horizon_days, дней до вылета)`, оба 1–365 (допустимые значения горизонта ограничивает настройка `ALLOWED_HORIZON_DAYS`, по умолчанию 7/14/30/60). Вероятность 0–1, цена прогноза неотрицательна. |
+| `users`, `refresh_tokens`, `watchlist_alerts` | Профиль и хеш пароля, хеши refresh-токенов и алерты. Роль ограничена `user/admin`, алерт привязан к рейсу и периоду: уникально сочетание пользователя, маршрута, `depart_date` и `horizon_days`, цена алерта положительна или отсутствует, порог вероятности 0–1. |
 | `schema_migrations` | Журнал применения версий SQL. |
 
 FK на маршрут в запросах, снимках, витрине, прогнозах и алертах использует CASCADE при физическом удалении. Удаление цикла каскадно удаляет его запросы и устанавливает `price_snapshot.run_id` в NULL. Удаление запроса каскадно удаляет сырой ответ. Удаление пользователя каскадно удаляет токены и алерты. Модель с прогнозами защищена RESTRICT. У таблиц `raw_response`, `price_snapshot` и `predictions_log` есть RANGE-разбиение по `requested_at`, `observed_date` и `predicted_at` соответственно. Миграция создаёт для каждой только DEFAULT-партицию.
@@ -193,6 +196,7 @@ FK на маршрут в запросах, снимках, витрине, пр
 | `idx_tracked_route_is_active` | `(is_active, added_at DESC)`, выбор активных маршрутов |
 | `idx_price_snapshot_route_time` | `(route_id, observed_date DESC, depart_date)`, чтение истории по маршруту |
 | `idx_predictions_log_route_time` | `(route_id, predicted_at DESC)`, поиск последнего прогноза |
+| `idx_predictions_log_flight_horizon` | `(route_id, depart_date, horizon_days, predicted_at DESC)`, последний прогноз рейса и горизонта (карточка, алерты) |
 | `idx_refresh_tokens_user_id` | `(user_id)`, отзыв токенов пользователя |
 
 ### Пригодность схемы для расчётной нагрузки
@@ -220,12 +224,23 @@ sequenceDiagram
     API->>DB: SELECT tracked_route (is_active=true, <=5) + latest_price + predictions_log
     API-->>User: 200 OK (маршруты, текущие цены и p_drop)
 
-    User->>API: POST /api/v1/tickets/:id/prediction/refresh {horizon_days}
-    API->>DB: SELECT tracked_route + latest_price + price_snapshot
-    API->>ML: POST /predict (route + horizon_days + price_history)
-    ML-->>API: {p_drop, horizon_days, model_name}
-    API->>DB: INSERT predictions_log
-    API-->>User: 200 OK (свежий прогноз на заданный период)
+    User->>API: GET /api/v1/tickets/:id/available-dates
+    API->>DB: SELECT latest_price (по одной самой дешёвой записи на будущую дату)
+    API-->>User: 200 OK (даты для календаря)
+
+    User->>API: POST /api/v1/tickets/:id/prediction/refresh {depart_date, horizon_days}
+    API->>API: horizon in 7/14/30/60, depart_date >= завтра, effective = min(horizon, дней до вылета)
+    API->>DB: SELECT latest_price (самое дешёвое предложение даты) + price_snapshot (история рейса и срез маршрута)
+    API->>ML: POST /predict (рейс + horizon_days + effective_horizon_days + price_history)
+    ML->>ML: выбрать модель ближайшего к effective горизонта
+    ML-->>API: {p_drop, effective_horizon_days, model_name}
+    API->>DB: INSERT predictions_log (horizon_days запрошенный, effective_horizon_days фактический)
+    API-->>User: 200 OK (свежий прогноз рейса)
+
+    User->>API: GET /api/v1/alerts
+    API->>DB: SELECT watchlist_alerts + цена и прогноз именно этого рейса и горизонта
+    API->>API: effective = min(horizon, дней до вылета); устаревший прогноз пересчитать (<=3 за запрос)
+    API-->>User: 200 OK (алерты, effective_horizon_days, expired)
 ```
 
 

@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from ml.predictor import Predictor, PredictionInputError
+from Prices_drop_prediction.ml.predictor import Predictor, PredictionInputError
 
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
 logger = logging.getLogger("ml.app")
@@ -40,6 +40,7 @@ class PredictRequest(BaseModel):
     price_now: float = 0
     currency: str = "RUB"
     horizon_days: int = Field(default=60, ge=1, le=365)
+    effective_horizon_days: int | None = None  # informational; the service recomputes it from the dates
     observed_date: str | None = None  # optional, for reproducible calls; default = today (UTC)
     price_history: list[HistoryItem] = Field(default_factory=list)
 
@@ -47,7 +48,8 @@ class PredictRequest(BaseModel):
 class PredictResponse(BaseModel):
     p_drop: float
     drop_predicted: bool
-    horizon_days: int
+    horizon_days: int            # requested by the user
+    effective_horizon_days: int  # min(requested, days to departure)
     model_horizon_days: int
     model_name: str
 

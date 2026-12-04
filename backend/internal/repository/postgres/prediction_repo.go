@@ -76,6 +76,9 @@ func (r *PredictionRepo) Create(ctx context.Context, pred domain.Prediction) (do
 	if pred.HorizonDays <= 0 {
 		pred.HorizonDays = 60
 	}
+	if pred.EffectiveHorizonDays <= 0 {
+		pred.EffectiveHorizonDays = pred.HorizonDays
+	}
 	if pred.ModelID == 0 {
 		var mv domain.ModelVersion
 		var err error
@@ -94,19 +97,19 @@ func (r *PredictionRepo) Create(ctx context.Context, pred domain.Prediction) (do
 	const query = `
 		INSERT INTO predictions_log (
 			predicted_at, model_id, observed_date, route_id, depart_date,
-			stops, price_now, horizon_days, p_drop
+			stops, price_now, horizon_days, effective_horizon_days, p_drop
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		RETURNING prediction_id, predicted_at, model_id, observed_date, route_id,
-		          depart_date, stops, price_now::double precision, horizon_days, p_drop::double precision`
+		          depart_date, stops, price_now::double precision, horizon_days, effective_horizon_days, p_drop::double precision`
 
 	var out domain.Prediction
 	err := r.pool.QueryRow(ctx, query,
 		pred.PredictedAt, pred.ModelID, pred.ObservedDate, pred.RouteID, pred.DepartDate,
-		pred.Stops, pred.PriceNow, pred.HorizonDays, pred.PDrop,
+		pred.Stops, pred.PriceNow, pred.HorizonDays, pred.EffectiveHorizonDays, pred.PDrop,
 	).Scan(
 		&out.PredictionID, &out.PredictedAt, &out.ModelID, &out.ObservedDate, &out.RouteID,
-		&out.DepartDate, &out.Stops, &out.PriceNow, &out.HorizonDays, &out.PDrop,
+		&out.DepartDate, &out.Stops, &out.PriceNow, &out.HorizonDays, &out.EffectiveHorizonDays, &out.PDrop,
 	)
 	if err != nil {
 		return domain.Prediction{}, fmt.Errorf("insert prediction log: %w", err)
@@ -116,21 +119,23 @@ func (r *PredictionRepo) Create(ctx context.Context, pred domain.Prediction) (do
 	return out, nil
 }
 
-func (r *PredictionRepo) GetLatestByRouteID(ctx context.Context, routeID int, horizonDays *int) (domain.Prediction, error) {
+func (r *PredictionRepo) GetLatest(ctx context.Context, routeID int, departDate *time.Time, horizonDays *int) (domain.Prediction, error) {
 	const query = `
 		SELECT p.prediction_id, p.predicted_at, p.model_id, mv.name, p.observed_date,
-		       p.route_id, p.depart_date, p.stops, p.price_now::double precision, p.horizon_days, p.p_drop::double precision
+		       p.route_id, p.depart_date, p.stops, p.price_now::double precision, p.horizon_days,
+		       p.effective_horizon_days, p.p_drop::double precision
 		FROM predictions_log p
 		JOIN model_version mv ON mv.model_id = p.model_id
 		WHERE p.route_id = $1
-		  AND ($2::int IS NULL OR p.horizon_days = $2::int)
+		  AND ($2::date IS NULL OR p.depart_date = $2::date)
+		  AND ($3::int IS NULL OR p.horizon_days = $3::int)
 		ORDER BY p.predicted_at DESC
 		LIMIT 1`
 
 	var out domain.Prediction
-	err := r.pool.QueryRow(ctx, query, routeID, horizonDays).Scan(
+	err := r.pool.QueryRow(ctx, query, routeID, departDate, horizonDays).Scan(
 		&out.PredictionID, &out.PredictedAt, &out.ModelID, &out.ModelName, &out.ObservedDate,
-		&out.RouteID, &out.DepartDate, &out.Stops, &out.PriceNow, &out.HorizonDays, &out.PDrop,
+		&out.RouteID, &out.DepartDate, &out.Stops, &out.PriceNow, &out.HorizonDays, &out.EffectiveHorizonDays, &out.PDrop,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

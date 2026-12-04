@@ -77,6 +77,7 @@ func NewRouter(deps RouterDeps) (*gin.Engine, error) {
 				tickets.POST("", deps.Tickets.Create)
 				tickets.GET("/:id", deps.Tickets.GetByID)
 				tickets.DELETE("/:id", deps.Tickets.Delete)
+				tickets.GET("/:id/available-dates", deps.Tickets.AvailableDates)
 				tickets.POST("/:id/prediction/refresh", deps.Tickets.RefreshPrediction)
 			}
 

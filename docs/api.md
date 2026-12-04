@@ -34,16 +34,27 @@ Query и path-параметров в этой группе нет. Email нор
 | `GET /airports` | JWT | Справочник, — | 200 `{airports: Airport[]}` | — |
 | `GET /tickets` | JWT | Активные маршруты с ценой и прогнозом, — | 200 `{tickets: Overview[], count, max_analyzed_flights}` | — |
 | `POST /tickets` | JWT | Добавить в общий список, JSON `origin, destination` | 201 `{route: Route}` | 400 одинаковые или неизвестные IATA-коды, 409 дубликат/лимит |
-| `GET /tickets/:id` | JWT | Карточка маршрута, path `id`, query ниже, тело — | 200 `{route, latest_prices: LatestPrice[], latest_prediction?: Prediction, price_history: Snapshot[]}` | 400 неверный ID, дата, пересадки или горизонт, 404 нет маршрута |
+| `GET /tickets/:id` | JWT | Карточка маршрута или одного рейса, path `id`, query ниже, тело — | 200 `{route, latest_prices: LatestPrice[], latest_prediction?: Prediction, price_history: Snapshot[], selected_flight?: LatestPrice, days_to_departure?, effective_horizon_days?}` | 400 неверный ID, дата, пересадки или горизонт, 404 нет маршрута |
+| `GET /tickets/:id/available-dates` | JWT | Даты вылета для календаря, path `id`, тело — | 200 `{route_id, dates: AvailableDate[], allowed_horizons: int[]}` | 400 неверный ID, 404 нет маршрута |
 | `DELETE /tickets/:id` | JWT | Деактивировать маршрут, path `id`, тело — | 200 `{"status":"deactivated"}` | 400 неверный ID, 404 нет активного маршрута |
-| `POST /tickets/:id/prediction/refresh` | JWT | Рассчитать прогноз, path `id`, необязательный JSON `horizon_days` или одноимённый query | 200 `{prediction: Prediction}` | 400 ID, горизонт или неактивный маршрут, 404 нет маршрута, 502 ML недоступен/ответ непригоден |
+| `POST /tickets/:id/prediction/refresh` | JWT | Рассчитать прогноз **для одного рейса**, path `id`, JSON `depart_date` (обязателен), `horizon_days?`, `stops?` (одноимённые query как запасной вариант) | 200 `{prediction: Prediction}` | 400 ID, дата (не указана, формат, сегодня или в прошлом, нет цены на эту дату), горизонт вне `7/14/30/60`, пересадки или неактивный маршрут, 404 нет маршрута, 502 ML недоступен/ответ непригоден |
 | `GET /alerts` | JWT | Алерты пользователя и их состояние, — | 200 `{alerts: AlertStatus[]}` | — |
-| `PUT /alerts/:route_id` | JWT | Создать или заменить настройки, path `route_id`, JSON `target_price?, min_probability?, is_enabled?` | 200 `{alert: Alert}` | 400 ID, порог или неактивный маршрут, 404 нет маршрута |
-| `DELETE /alerts/:route_id` | JWT | Удалить свой алерт, path `route_id`, тело — | 200 `{"status":"deleted"}` | 400 неверный ID, 404 алерт отсутствует |
+| `PUT /alerts/:route_id` | JWT | Создать или заменить алерт на рейс, path `route_id`, JSON `depart_date`, `horizon_days` (оба обязательны), `target_price?, min_probability?, is_enabled?` | 200 `{alert: Alert}` | 400 ID, дата (формат, не позже завтрашнего дня), горизонт вне `7/14/30/60`, порог или неактивный маршрут, 404 нет маршрута |
+| `DELETE /alerts/:route_id` | JWT | Удалить свой алерт, path `route_id`, query `depart_date`, `horizon_days` (обязательны), тело — | 200 `{"status":"deleted"}` | 400 неверный ID, дата или горизонт, 404 алерт отсутствует |
 
-У карточки `depart_date` и `stops` (0–10) фильтруют историю. `history_limit` допускает 1–180, при отсутствии или непригодном значении используется 60. `horizon_days` (1–365) фильтрует последний прогноз. Витрина возвращает до 20 предложений. Для POST обновления прогноза ненулевое значение из тела имеет приоритет, далее читается query и применяется настройка backend (60 по умолчанию). Дашборд показывает маршрут, самое дешёвое предложение из витрины и последний прогноз по маршруту при наличии данных.
+### Прогноз для выбранного рейса
 
-У алерта `target_price` положителен либо отсутствует, `min_probability` лежит в 0–1 (по умолчанию 0,7), `is_enabled` по умолчанию `true`. При выполнении обоих порогов причина цены проверяется первой. Причины — `target_price_reached`, `predicted_drop_probability_met`. При чтении список вычисляется из сохранённых данных. Отдельной рассылки нет.
+Прогноз строится не по маршруту, а по **одному рейсу**: пара «маршрут + дата вылета» (`depart_date`), для которой берётся самое дешёвое текущее предложение (или конкретный вариант по `stops`). Пользователь выбирает дату в календаре, а `GET /tickets/:id/available-dates` возвращает будущие даты с ценой (по одной самой дешёвой записи на дату) — недоступные даты в календаре не выбираются.
+
+**Горизонт.** `horizon_days` — только `7`, `14`, `30` или `60` (настройка `ALLOWED_HORIZON_DAYS`): для каждого горизонта обучена отдельная модель. Любое другое значение даёт `400`. При отсутствии берётся `DEFAULT_HORIZON_DAYS` (60).
+
+**Ранняя остановка.** Окно наблюдения не выходит за дату вылета: `effective_horizon_days = min(horizon_days, дней до вылета)`. Для 60 дней и рейса через 31 день цена отслеживается только 31 день. В `Prediction` сохраняются оба значения: `horizon_days` — запрошенный (по нему прогноз ищется), `effective_horizon_days` — фактическое окно. ML-сервис выбирает модель ближайшего к фактическому окну горизонта: при 11 днях до вылета и запросе 14 — модель 14 дней, на следующий день (10 дней) — модель 7 дней. Рейс, вылетающий сегодня или уже вылетевший, спрогнозировать нельзя (`400`).
+
+Query карточки: `depart_date` (YYYY-MM-DD) и `stops` (0–10) фильтруют историю и выбирают рейс; с `depart_date` в ответе появляются `selected_flight` (самое дешёвое предложение даты), `days_to_departure` и, если указан и `horizon_days`, `effective_horizon_days`. `history_limit` допускает 1–180, при отсутствии или непригодном значении используется 60. `horizon_days` (только `7/14/30/60`) вместе с `depart_date` выбирает прогноз именно этого рейса и горизонта; без `depart_date` возвращается последний прогноз по маршруту. Витрина (`latest_prices`) содержит до 20 предложений с датой вылета не раньше сегодняшнего дня. Для POST обновления прогноза значения из тела имеют приоритет над query. Дашборд показывает маршрут, самое дешёвое предложение и последний прогноз по маршруту (с датой рейса, для которого он считался); выбрать дату и посчитать прогноз можно на странице маршрута.
+
+Алерт привязан к рейсу и периоду: ключ — пользователь, маршрут, `depart_date` и `horizon_days` (на один рейс можно подписаться с разными горизонтами). `target_price` положителен либо отсутствует, `min_probability` лежит в 0–1 (по умолчанию 0,7), `is_enabled` по умолчанию `true`. Цена сравнивается с самым дешёвым предложением именно этой даты, вероятность берётся из последнего прогноза именно этого рейса и горизонта. При выполнении обоих порогов причина цены проверяется первой. Причины — `target_price_reached`, `predicted_drop_probability_met`. Отдельной рассылки нет.
+
+**Динамика при приближении вылета.** При каждом чтении `GET /alerts` пересчитываются `days_to_departure` и `effective_horizon_days = min(horizon_days, days_to_departure)`. Если прогноз по алерту устарел (сделан в предыдущие сутки или при другом фактическом окне), он пересчитывается (не более 3 пересчётов за запрос, ошибка ML не ломает ответ — остаётся прежний прогноз). Так алерт на 14 дней за 11 дней до вылета использует модель 14 дней, а за 10 дней — модель 7 дней. У алерта на вылетевший рейс `expired = true`: он не срабатывает и не пересчитывается. Фонового планировщика нет — пересчёт происходит при открытии списка алертов.
 
 ## Служебный API
 
@@ -55,7 +66,7 @@ Query и path-параметров в этой группе нет. Email нор
 
 Снимок принимает `route_id, depart_date, stops, price, currency` и необязательные `return_date, market, airline, flight_number, departure_at, duration_min, link, source`. Цена положительная, пересадки неотрицательные, валюта — три буквы, рынок — две (по умолчанию RU), дата возврата не раньше вылета, `source` по умолчанию `scraper` при пустой строке и не длиннее 32 байт. Ограничения SQL дополнительно применяются при записи, включая положительную продолжительность, если передана. `stops` при отсутствии получает нулевое значение.
 
-Прогноз принимает `route_id, depart_date, stops, price_now, p_drop` и необязательные `horizon_days, model_name`. Цена и пересадки неотрицательны, вероятность 0–1, горизонт 1–365 (0 трактуется как 60), имя модели до 64 байт. Отсутствующие числовые поля декодируются в Go как нули. Сервер выставляет время наблюдения и прогноза. У служебных операций нет query или path-параметров. При Pull backend передаёт внешнему `POST /predict` маршрут, цену, валюту, дату, пересадки, горизонт и до 60 наблюдений. Ожидается 200 с `p_drop` и полями `horizon_days, model_name, drop_predicted`, для которых клиент умеет подставлять значения по умолчанию.
+Прогноз принимает `route_id, depart_date, stops, price_now, p_drop` и необязательные `horizon_days, model_name`. Цена и пересадки неотрицательны, вероятность 0–1, горизонт — один из `ALLOWED_HORIZON_DAYS` (0 трактуется как `DEFAULT_HORIZON_DAYS`), дата вылета не раньше завтрашнего дня, имя модели до 64 байт. `effective_horizon_days` сервер вычисляет сам. Отсутствующие числовые поля декодируются в Go как нули. Сервер выставляет время наблюдения и прогноза. У служебных операций нет query или path-параметров. При Pull backend передаёт внешнему `POST /predict` маршрут, цену и пересадки выбранного рейса, валюту, его дату вылета, запрошенный `horizon_days`, `effective_horizon_days` и наблюдения: историю этого рейса (до 60 дней) и срез маршрута за последний день наблюдений (цены других рейсов нужны признаку «цена относительно медианы маршрута»). Ожидается 200 с `p_drop` и полями `effective_horizon_days, model_name, drop_predicted`; `effective_horizon_days` сервис пересчитывает сам по датам, при его отсутствии backend подставляет свой. Запрошенный `horizon_days` сохраняется как есть.
 
 ## Модели ответа
 
@@ -70,9 +81,10 @@ Query и path-параметров в этой группе нет. Email нор
 | Overview | `route: Route, latest_price?: LatestPrice, latest_prediction?: Prediction` |
 | LatestPrice | `route_id, depart_date, stops, price, currency, airline, departure_at?, observed_date, link?` |
 | Snapshot | `observed_date, observed_at, run_id?, route_id, depart_date, return_date?, stops, price, currency, market, airline, flight_number, departure_at?, duration_min?, found_at?, link?, source` |
-| Prediction | `prediction_id, predicted_at, model_id, model_name?, observed_date, route_id, depart_date, stops, price_now, horizon_days, p_drop, drop_predicted` |
-| Alert | `id, user_id, route_id, target_price?, min_probability, is_enabled, created_at, updated_at` |
-| AlertStatus | `alert: Alert, route: Route, latest_price?: LatestPrice, latest_prediction?: Prediction, triggered, trigger_reason?` |
+| AvailableDate | `depart_date, stops, min_price, currency, airline, observed_date` — самое дешёвое текущее предложение на дату |
+| Prediction | `prediction_id, predicted_at, model_id, model_name?, observed_date, route_id, depart_date, stops, price_now, horizon_days` (запрошенный), `effective_horizon_days` (фактическое окно), `p_drop, drop_predicted` |
+| Alert | `id, user_id, route_id, depart_date, horizon_days, target_price?, min_probability, is_enabled, created_at, updated_at` |
+| AlertStatus | `alert: Alert, route: Route, latest_price?: LatestPrice, latest_prediction?: Prediction, days_to_departure, effective_horizon_days, expired, triggered, trigger_reason?` |
 
 ## Примеры
 
@@ -96,7 +108,7 @@ curl -i http://localhost:8080/api/v1/auth/register \
 curl -i http://localhost:8080/api/v1/tickets \
   -H "Authorization: Bearer $ACCESS_TOKEN" -H 'Content-Type: application/json' \
   -d '{"origin":"LED","destination":"SVO"}'
-curl -i 'http://localhost:8080/api/v1/tickets/1?horizon_days=7&history_limit=60' \
+curl -i 'http://localhost:8080/api/v1/tickets/1?history_limit=60' \
   -H "Authorization: Bearer $ACCESS_TOKEN"
 ```
 
@@ -110,18 +122,38 @@ curl -i 'http://localhost:8080/api/v1/tickets/1?horizon_days=7&history_limit=60'
 {"route":{"route_id":1,"origin":"LED","destination":"SVO","is_active":true,"added_at":"2026-12-02T09:01:00Z"},"latest_prices":[],"price_history":[]}
 ```
 
-Настройка алерта. Последующий GET `/api/v1/alerts` возвращает вычисленный `triggered` по сохранённой цене или прогнозу.
+Выбор рейса и прогноз. Сначала даты для календаря, затем прогноз на 60 дней для рейса, вылетающего через 31 день: окно сокращается до 31 дня.
+
+```bash
+curl -i http://localhost:8080/api/v1/tickets/1/available-dates \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+curl -i -X POST http://localhost:8080/api/v1/tickets/1/prediction/refresh \
+  -H "Authorization: Bearer $ACCESS_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"depart_date":"2027-01-04","horizon_days":60}'
+```
+
+```json
+{"route_id":1,"dates":[{"depart_date":"2027-01-04T00:00:00Z","stops":0,"min_price":8500,"currency":"RUB","airline":"SU","observed_date":"2026-12-04T00:00:00Z"}],"allowed_horizons":[7,14,30,60]}
+```
+
+```json
+{"prediction":{"prediction_id":17,"predicted_at":"2026-12-04T09:05:00Z","model_id":4,"model_name":"gb-60d","observed_date":"2026-12-04T00:00:00Z","route_id":1,"depart_date":"2027-01-04T00:00:00Z","stops":0,"price_now":8500,"horizon_days":60,"effective_horizon_days":31,"p_drop":0.42,"drop_predicted":false}}
+```
+
+Алерт на рейс (дата вылета и горизонт обязательны). Последующий GET `/api/v1/alerts` возвращает вычисленный `triggered`, `days_to_departure` и `effective_horizon_days`; удаляется алерт по тем же `depart_date` и `horizon_days` в query.
 
 ```bash
 curl -i -X PUT http://localhost:8080/api/v1/alerts/1 \
   -H "Authorization: Bearer $ACCESS_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"target_price":5000,"min_probability":0.7,"is_enabled":true}'
+  -d '{"depart_date":"2027-01-04","horizon_days":14,"target_price":5000,"min_probability":0.7,"is_enabled":true}'
+curl -i -X DELETE 'http://localhost:8080/api/v1/alerts/1?depart_date=2027-01-04&horizon_days=14' \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
 ```
 
-Ответ 200:
+Ответ 200 на PUT:
 
 ```json
-{"alert":{"id":"31255fab-d9ff-4ad7-b0a2-922cc58d6827","user_id":"a55dfa44-1979-4ad0-88f9-bbe93010e687","route_id":1,"target_price":5000,"min_probability":0.7,"is_enabled":true,"created_at":"2026-12-02T09:02:00Z","updated_at":"2026-12-02T09:02:00Z"}}
+{"alert":{"id":"31255fab-d9ff-4ad7-b0a2-922cc58d6827","user_id":"a55dfa44-1979-4ad0-88f9-bbe93010e687","route_id":1,"depart_date":"2027-01-04T00:00:00Z","horizon_days":14,"target_price":5000,"min_probability":0.7,"is_enabled":true,"created_at":"2026-12-02T09:02:00Z","updated_at":"2026-12-02T09:02:00Z"}}
 ```
 
 ## Время отклика

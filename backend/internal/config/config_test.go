@@ -69,3 +69,44 @@ func TestConfigValidate(t *testing.T) {
 		}
 	})
 }
+
+func TestAllowedHorizons(t *testing.T) {
+	t.Run("default horizon must have a model", func(t *testing.T) {
+		cfg := validBaseConfig()
+		cfg.AllowedHorizonDays = []int{7, 14, 30, 60}
+		cfg.DefaultHorizonDays = 90
+		if err := cfg.Validate(); err == nil {
+			t.Fatal("expected error: DEFAULT_HORIZON_DAYS is not in ALLOWED_HORIZON_DAYS")
+		}
+		cfg.DefaultHorizonDays = 30
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("expected valid config, got: %v", err)
+		}
+	})
+
+	t.Run("rejects out-of-range horizons", func(t *testing.T) {
+		cfg := validBaseConfig()
+		cfg.AllowedHorizonDays = []int{7, 400}
+		if err := cfg.Validate(); err == nil {
+			t.Fatal("expected error for horizon 400")
+		}
+	})
+
+	t.Run("parses ALLOWED_HORIZON_DAYS from the environment", func(t *testing.T) {
+		t.Setenv("DATABASE_URL", "postgres://u:p@localhost:5432/db")
+		t.Setenv("JWT_SECRET", "0123456789abcdef0123456789abcdef")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if len(cfg.AllowedHorizonDays) != 4 || cfg.AllowedHorizonDays[0] != 7 || cfg.AllowedHorizonDays[3] != 60 {
+			t.Fatalf("expected default 7,14,30,60, got %v", cfg.AllowedHorizonDays)
+		}
+		t.Setenv("ALLOWED_HORIZON_DAYS", "7, 30")
+		t.Setenv("DEFAULT_HORIZON_DAYS", "30")
+		cfg, err = Load()
+		if err != nil || len(cfg.AllowedHorizonDays) != 2 {
+			t.Fatalf("expected [7 30], got %v (err %v)", cfg.AllowedHorizonDays, err)
+		}
+	})
+}

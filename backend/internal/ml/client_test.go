@@ -20,7 +20,7 @@ func TestHTTPClientPredict(t *testing.T) {
 		Destination: "LED",
 		IsActive:    true,
 	}
-	latest := &domain.LatestPrice{
+	latest := domain.LatestPrice{
 		RouteID:      1,
 		DepartDate:   time.Date(2027, 2, 10, 0, 0, 0, 0, time.UTC),
 		Stops:        0,
@@ -41,15 +41,16 @@ func TestHTTPClientPredict(t *testing.T) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(predictResponse{
-				PDrop:       0.82,
-				HorizonDays: 60,
-				ModelName:   "xgb-v1",
+				PDrop:                0.82,
+				HorizonDays:          7,
+				EffectiveHorizonDays: 7,
+				ModelName:            "xgb-v1",
 			})
 		}))
 		defer srv.Close()
 
 		client := NewHTTPClient(srv.URL, "secret-key", 2*time.Second)
-		pred, err := client.Predict(context.Background(), route, latest, nil, 7)
+		pred, err := client.Predict(context.Background(), route, latest, nil, 7, 7)
 		if err != nil {
 			t.Fatalf("expected prediction after retry, got: %v", err)
 		}
@@ -61,9 +62,39 @@ func TestHTTPClientPredict(t *testing.T) {
 		}
 	})
 
+	t.Run("sends the chosen flight and both horizons, stores the requested one", func(t *testing.T) {
+		var got predictRequest
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&got)
+			// an older ML service that does not echo the effective window
+			_ = json.NewEncoder(w).Encode(map[string]any{"p_drop": 0.3, "horizon_days": 31})
+		}))
+		defer srv.Close()
+
+		client := NewHTTPClient(srv.URL, "", 2*time.Second)
+		// 60 requested, the flight leaves in 31 days -> effective 31
+		pred, err := client.Predict(context.Background(), route, latest, nil, 60, 31)
+		if err != nil {
+			t.Fatalf("predict: %v", err)
+		}
+		if got.DepartDate != "2027-02-10" || got.PriceNow != 8500 || got.HorizonDays != 60 || got.EffectiveHorizonDays != 31 {
+			t.Fatalf("unexpected ML request: %+v", got)
+		}
+		if pred.HorizonDays != 60 || pred.EffectiveHorizonDays != 31 || !pred.DepartDate.Equal(latest.DepartDate) {
+			t.Fatalf("expected requested=60 effective=31 for the chosen date, got %+v", pred)
+		}
+	})
+
+	t.Run("rejects an effective horizon longer than the requested one", func(t *testing.T) {
+		client := NewHTTPClient("http://127.0.0.1:1", "", time.Second)
+		if _, err := client.Predict(context.Background(), route, latest, nil, 7, 14); !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("expected ErrValidation, got %v", err)
+		}
+	})
+
 	t.Run("returns ErrMLUnavailable when baseURL empty", func(t *testing.T) {
 		client := NewHTTPClient("", "", time.Second)
-		_, err := client.Predict(context.Background(), route, latest, nil, 60)
+		_, err := client.Predict(context.Background(), route, latest, nil, 60, 60)
 		if !errors.Is(err, domain.ErrMLUnavailable) {
 			t.Fatalf("expected ErrMLUnavailable, got %v", err)
 		}

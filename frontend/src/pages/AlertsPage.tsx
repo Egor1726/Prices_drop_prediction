@@ -4,13 +4,17 @@ import { Link } from 'react-router-dom';
 import { ArrowRight, BellRing, Plus, Trash2 } from 'lucide-react';
 import { ApiError, apiClient } from '../api/client';
 import { ProbabilityBadge } from '../components/ProbabilityBadge';
-import type { AlertStatus, TicketOverview } from '../types/api';
-import { formatPrice, formatProbability, translateTriggerReason } from '../utils/format';
+import type { AlertStatus, AvailableDate, TicketOverview } from '../types/api';
+import { formatDate, formatPrice, formatProbability, translateTriggerReason } from '../utils/format';
+import { DEFAULT_HORIZON, HORIZON_OPTIONS, dateKey, describeWindow } from '../utils/horizon';
 
 export function AlertsPage() {
   const [alerts, setAlerts] = useState<AlertStatus[]>([]);
   const [tickets, setTickets] = useState<TicketOverview[]>([]);
   const [selectedRouteId, setSelectedRouteId] = useState<string>('');
+  const [routeDates, setRouteDates] = useState<AvailableDate[]>([]);
+  const [departDate, setDepartDate] = useState<string>('');
+  const [horizonDays, setHorizonDays] = useState<number>(DEFAULT_HORIZON);
   const [targetPrice, setTargetPrice] = useState('');
   const [minProbPct, setMinProbPct] = useState('70');
   const [loading, setLoading] = useState(true);
@@ -46,12 +50,39 @@ export function AlertsPage() {
     void loadAll();
   }, [loadAll]);
 
+  // the flight date is picked among the dates that currently have a price
+  useEffect(() => {
+    const routeId = Number(selectedRouteId);
+    if (!Number.isInteger(routeId) || routeId <= 0) return;
+    let cancelled = false;
+    apiClient
+      .getAvailableDates(routeId)
+      .then((res) => {
+        if (cancelled) return;
+        const list = res.dates || [];
+        setRouteDates(list);
+        setDepartDate((prev) =>
+          list.some((d) => dateKey(d.depart_date) === prev) ? prev : list.length > 0 ? dateKey(list[0].depart_date) : '',
+        );
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof ApiError ? err.message : 'Не удалось загрузить доступные даты');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedRouteId]);
+
   const handleSaveAlert = async (e: FormEvent) => {
     e.preventDefault();
     const routeId = Number(selectedRouteId);
     const pct = Number(minProbPct);
     if (!Number.isInteger(routeId) || routeId <= 0) {
       setError('Выберите маршрут для отслеживания');
+      return;
+    }
+    if (!departDate) {
+      setError('Выберите дату вылета: алерт привязан к конкретному рейсу');
       return;
     }
     if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
@@ -73,6 +104,8 @@ export function AlertsPage() {
     setNotice('');
     try {
       await apiClient.upsertAlert(routeId, {
+        depart_date: departDate,
+        horizon_days: horizonDays,
         target_price: parsedTarget,
         min_probability: pct / 100,
         is_enabled: true,
@@ -90,6 +123,8 @@ export function AlertsPage() {
     setError('');
     try {
       await apiClient.upsertAlert(item.alert.route_id, {
+        depart_date: dateKey(item.alert.depart_date),
+        horizon_days: item.alert.horizon_days,
         target_price: item.alert.target_price ?? null,
         min_probability: item.alert.min_probability,
         is_enabled: !item.alert.is_enabled,
@@ -100,10 +135,10 @@ export function AlertsPage() {
     }
   };
 
-  const handleDelete = async (routeId: number) => {
+  const handleDelete = async (item: AlertStatus) => {
     setError('');
     try {
-      await apiClient.deleteAlert(routeId);
+      await apiClient.deleteAlert(item.alert.route_id, dateKey(item.alert.depart_date), item.alert.horizon_days);
       setNotice('Подписка удалена');
       await loadAll();
     } catch (err) {
@@ -117,7 +152,7 @@ export function AlertsPage() {
         <div>
           <h1 className="page-title">Подписки и алерты снижения цен</h1>
           <p className="page-subtitle">
-            Срабатывают при достижении целевой цены или порога вероятности падения по прогнозу ML
+            Алерт привязан к рейсу (маршрут + дата вылета) и периоду прогноза. По мере приближения вылета окно сокращается, и прогноз пересчитывается моделью ближайшего горизонта
           </p>
         </div>
       </div>
@@ -140,6 +175,40 @@ export function AlertsPage() {
               {tickets.map((t) => (
                 <option key={t.route.route_id} value={t.route.route_id}>
                   {t.route.origin} → {t.route.destination} (#{t.route.route_id})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="field">
+            <label htmlFor="alert-date">Дата вылета</label>
+            <select
+              id="alert-date"
+              className="select"
+              value={departDate}
+              onChange={(e) => setDepartDate(e.target.value)}
+              disabled={routeDates.length === 0}
+            >
+              {routeDates.length === 0 && <option value="">Нет дат с ценами</option>}
+              {routeDates.map((d) => (
+                <option key={d.depart_date} value={dateKey(d.depart_date)}>
+                  {formatDate(d.depart_date)} — от {formatPrice(d.min_price, d.currency)}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="field">
+            <label htmlFor="alert-horizon">Период прогноза</label>
+            <select
+              id="alert-horizon"
+              className="select"
+              value={horizonDays}
+              onChange={(e) => setHorizonDays(Number(e.target.value))}
+            >
+              {HORIZON_OPTIONS.map((days) => (
+                <option key={days} value={days}>
+                  {days} дн.
                 </option>
               ))}
             </select>
@@ -173,7 +242,7 @@ export function AlertsPage() {
             />
           </div>
 
-          <button type="submit" className="btn btn-primary" disabled={saving || tickets.length === 0}>
+          <button type="submit" className="btn btn-primary" disabled={saving || tickets.length === 0 || !departDate}>
             <Plus size={16} />
             <span>{saving ? 'Сохранение...' : 'Сохранить алерт'}</span>
           </button>
@@ -184,7 +253,7 @@ export function AlertsPage() {
         <div className="center-state">Загрузка подписок...</div>
       ) : alerts.length === 0 ? (
         <div className="card center-state">
-          У вас пока нет активных алертов. Настройте отслеживание выше или на главной странице.
+          У вас пока нет активных алертов. Выберите рейс (дату вылета) и период прогноза выше или на странице маршрута.
         </div>
       ) : (
         <div className="grid-cards">
@@ -196,7 +265,9 @@ export function AlertsPage() {
                   <ArrowRight size={18} color="#64748b" />
                   <span>{item.route.destination}</span>
                 </div>
-                {item.triggered ? (
+                {item.expired ? (
+                  <span className="badge badge-muted">Рейс вылетел</span>
+                ) : item.triggered ? (
                   <span className="badge badge-emerald">
                     <BellRing size={13} />
                     <span>Сработал</span>
@@ -215,6 +286,19 @@ export function AlertsPage() {
               )}
 
               <div className="form-grid" style={{ gap: '0.35rem', marginBottom: '0.75rem' }}>
+                <div>
+                  <span className="muted">Рейс: </span>
+                  <strong>{formatDate(item.alert.depart_date)}</strong>
+                  {!item.expired && <span className="muted"> · до вылета {item.days_to_departure} дн.</span>}
+                </div>
+                <div>
+                  <span className="muted">Период прогноза: </span>
+                  <strong>
+                    {item.expired
+                      ? `${item.alert.horizon_days} дн.`
+                      : describeWindow(item.alert.horizon_days, item.effective_horizon_days)}
+                  </strong>
+                </div>
                 <div>
                   <span className="muted">Порог вероятности: </span>
                   <strong>{formatProbability(item.alert.min_probability)}</strong>
@@ -238,7 +322,10 @@ export function AlertsPage() {
               <ProbabilityBadge prediction={item.latest_prediction} />
 
               <div className="card-actions">
-                <Link to={`/tickets/${item.route.route_id}`} className="btn btn-secondary btn-sm">
+                <Link
+                  to={`/tickets/${item.route.route_id}?date=${dateKey(item.alert.depart_date)}&horizon=${item.alert.horizon_days}`}
+                  className="btn btn-secondary btn-sm"
+                >
                   К маршруту
                 </Link>
                 <button
@@ -251,7 +338,7 @@ export function AlertsPage() {
                 <button
                   type="button"
                   className="btn btn-danger btn-sm"
-                  onClick={() => handleDelete(item.alert.route_id)}
+                  onClick={() => handleDelete(item)}
                   aria-label="Удалить алерт"
                 >
                   <Trash2 size={14} />

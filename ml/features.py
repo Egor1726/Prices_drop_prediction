@@ -35,6 +35,10 @@ NUMERIC_FEATURES = [
     "price_vs_max_so_far",
     # position of the price among other flights of the same route on the latest day
     "price_vs_route_median",
+    # prediction window: min(model horizon, days to departure). Mirrors the label definition in dataset.py,
+    # where the window is cut at the departure date ("early stopping").
+    "window_days",
+    "window_truncated",
 ]
 CATEGORICAL_FEATURES = ["route"]
 ALL_FEATURES = NUMERIC_FEATURES + CATEGORICAL_FEATURES
@@ -43,6 +47,14 @@ MIN_CROSS_SECTION = 5  # need at least this many same-day prices to compute the 
 
 # one history point: (observed_date, price)
 HistPoint = tuple[date, float]
+
+
+def effective_horizon(requested_days: int, days_to_departure: int) -> int:
+    """Real length of the observation window: the horizon never reaches past the departure date.
+
+    A user asking for 60 days on a flight that leaves in 31 days is observed for 31 days only.
+    """
+    return min(int(requested_days), int(days_to_departure))
 
 
 def calendar_features(depart_date: date, obs_date: date) -> dict:
@@ -93,8 +105,12 @@ def row_features(
     obs_date: date,
     flight_history: Iterable[HistPoint],
     same_day_route_prices: Sequence[float],
+    horizon_days: int,
 ) -> dict:
-    """The one and only place where a feature row is assembled."""
+    """The one and only place where a feature row is assembled.
+
+    ``horizon_days`` is the horizon of the MODEL that scores/was trained on the row (not the user's request).
+    """
     row = {
         "route": route,
         "price": float(price),
@@ -102,6 +118,9 @@ def row_features(
         "transfers": int(stops),
     }
     row.update(calendar_features(depart_date, obs_date))
+    dtd = row["days_to_departure"]
+    row["window_days"] = max(0, effective_horizon(horizon_days, dtd))
+    row["window_truncated"] = int(dtd < horizon_days)
     row.update(history_features(float(price), obs_date, flight_history))
     row["price_vs_route_median"] = cross_section_feature(float(price), same_day_route_prices)
     return row

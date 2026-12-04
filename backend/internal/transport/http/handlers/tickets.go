@@ -22,7 +22,9 @@ type createRouteRequest struct {
 }
 
 type refreshPredictionRequest struct {
-	HorizonDays int `json:"horizon_days"`
+	DepartDate  string `json:"depart_date"`
+	Stops       *int16 `json:"stops"`
+	HorizonDays int    `json:"horizon_days"`
 }
 
 func (h *TicketsHandler) ListAirports(c *gin.Context) {
@@ -138,10 +140,49 @@ func (h *TicketsHandler) RefreshPrediction(c *gin.Context) {
 			horizonDays = parsed
 		}
 	}
-	pred, err := h.tickets.RefreshPrediction(c.Request.Context(), routeID, horizonDays)
+	departDate := req.DepartDate
+	if departDate == "" {
+		departDate = c.Query("depart_date")
+	}
+	stops := req.Stops
+	if stops == nil {
+		if raw := c.Query("stops"); raw != "" {
+			parsed, err := strconv.Atoi(raw)
+			if err != nil || parsed < 0 || parsed > 10 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid stops query param"})
+				return
+			}
+			v := int16(parsed)
+			stops = &v
+		}
+	}
+	pred, err := h.tickets.RefreshPrediction(c.Request.Context(), service.RefreshPredictionInput{
+		RouteID:     routeID,
+		DepartDate:  departDate,
+		Stops:       stops,
+		HorizonDays: horizonDays,
+	})
 	if err != nil {
 		respondDomainError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"prediction": pred})
+}
+
+// AvailableDates lists the future departure dates of a route with their cheapest current offer.
+func (h *TicketsHandler) AvailableDates(c *gin.Context) {
+	routeID, ok := parsePositiveIntParam(c, "id")
+	if !ok {
+		return
+	}
+	dates, err := h.tickets.ListAvailableDates(c.Request.Context(), routeID)
+	if err != nil {
+		respondDomainError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"route_id":         routeID,
+		"dates":            dates,
+		"allowed_horizons": h.tickets.AllowedHorizons(),
+	})
 }

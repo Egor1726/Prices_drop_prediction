@@ -32,15 +32,16 @@ func NewHTTPClient(baseURL, apiKey string, timeout time.Duration) *HTTPClient {
 }
 
 type predictRequest struct {
-	RouteID      int             `json:"route_id"`
-	Origin       string          `json:"origin"`
-	Destination  string          `json:"destination"`
-	DepartDate   string          `json:"depart_date"`
-	Stops        int16           `json:"stops"`
-	PriceNow     float64         `json:"price_now"`
-	Currency     string          `json:"currency"`
-	HorizonDays  int             `json:"horizon_days"`
-	PriceHistory []historyRecord `json:"price_history"`
+	RouteID              int             `json:"route_id"`
+	Origin               string          `json:"origin"`
+	Destination          string          `json:"destination"`
+	DepartDate           string          `json:"depart_date"`
+	Stops                int16           `json:"stops"`
+	PriceNow             float64         `json:"price_now"`
+	Currency             string          `json:"currency"`
+	HorizonDays          int             `json:"horizon_days"`
+	EffectiveHorizonDays int             `json:"effective_horizon_days"`
+	PriceHistory         []historyRecord `json:"price_history"`
 }
 
 type historyRecord struct {
@@ -52,22 +53,28 @@ type historyRecord struct {
 }
 
 type predictResponse struct {
-	PDrop         float64 `json:"p_drop"`
-	DropPredicted *bool   `json:"drop_predicted,omitempty"`
-	HorizonDays   int     `json:"horizon_days"`
-	ModelName     string  `json:"model_name"`
+	PDrop                float64 `json:"p_drop"`
+	DropPredicted        *bool   `json:"drop_predicted,omitempty"`
+	HorizonDays          int     `json:"horizon_days"`
+	EffectiveHorizonDays int     `json:"effective_horizon_days"`
+	ModelName            string  `json:"model_name"`
 }
 
 // Predict calls the Python ML service with short retries for transient failures.
-func (c *HTTPClient) Predict(ctx context.Context, route domain.TrackedRoute, latest *domain.LatestPrice, history []domain.PriceSnapshot, horizonDays int) (domain.Prediction, error) {
+//
+// The prediction is made for ONE flight: `flight` is the cheapest current offer of the departure date the user
+// picked. requestedHorizon is what the user asked for (7/14/30/60), effectiveHorizon is the real observation
+// window min(requestedHorizon, days to departure). The stored prediction keeps the REQUESTED horizon (so it can
+// be looked up again) and carries the effective one next to it.
+func (c *HTTPClient) Predict(ctx context.Context, route domain.TrackedRoute, flight domain.LatestPrice, history []domain.PriceSnapshot, requestedHorizon, effectiveHorizon int) (domain.Prediction, error) {
 	if c.baseURL == "" {
 		return domain.Prediction{}, domain.ErrMLUnavailable
 	}
-	if horizonDays <= 0 {
-		horizonDays = 60
-	}
-	if horizonDays > 365 {
+	if requestedHorizon <= 0 || requestedHorizon > 365 {
 		return domain.Prediction{}, fmt.Errorf("%w: horizon_days must be between 1 and 365", domain.ErrValidation)
+	}
+	if effectiveHorizon <= 0 || effectiveHorizon > requestedHorizon {
+		return domain.Prediction{}, fmt.Errorf("%w: effective horizon must be between 1 and the requested horizon", domain.ErrValidation)
 	}
 
 	records := make([]historyRecord, 0, len(history))
@@ -81,37 +88,17 @@ func (c *HTTPClient) Predict(ctx context.Context, route domain.TrackedRoute, lat
 		})
 	}
 
-	now := time.Now().UTC()
-	departDate := now.AddDate(0, 0, 30)
-	var stops int16
-	var priceNow float64
-	currency := "RUB"
-	observedDate := now
-
-	if latest != nil {
-		departDate = latest.DepartDate
-		stops = latest.Stops
-		priceNow = latest.Price
-		currency = latest.Currency
-		observedDate = latest.ObservedDate
-	} else if len(history) > 0 {
-		departDate = history[0].DepartDate
-		stops = history[0].Stops
-		priceNow = history[0].Price
-		currency = history[0].Currency
-		observedDate = history[0].ObservedDate
-	}
-
 	reqBody := predictRequest{
-		RouteID:      route.RouteID,
-		Origin:       route.Origin,
-		Destination:  route.Destination,
-		DepartDate:   departDate.Format("2006-01-02"),
-		Stops:        stops,
-		PriceNow:     priceNow,
-		Currency:     currency,
-		HorizonDays:  horizonDays,
-		PriceHistory: records,
+		RouteID:              route.RouteID,
+		Origin:               route.Origin,
+		Destination:          route.Destination,
+		DepartDate:           flight.DepartDate.Format("2006-01-02"),
+		Stops:                flight.Stops,
+		PriceNow:             flight.Price,
+		Currency:             flight.Currency,
+		HorizonDays:          requestedHorizon,
+		EffectiveHorizonDays: effectiveHorizon,
+		PriceHistory:         records,
 	}
 
 	payload, err := json.Marshal(reqBody)
@@ -129,7 +116,7 @@ func (c *HTTPClient) Predict(ctx context.Context, route domain.TrackedRoute, lat
 			}
 		}
 
-		pred, retryable, err := c.doPredict(ctx, route.RouteID, observedDate, departDate, stops, priceNow, horizonDays, payload)
+		pred, retryable, err := c.doPredict(ctx, route.RouteID, flight, requestedHorizon, effectiveHorizon, payload)
 		if err == nil {
 			return pred, nil
 		}
@@ -145,10 +132,8 @@ func (c *HTTPClient) Predict(ctx context.Context, route domain.TrackedRoute, lat
 func (c *HTTPClient) doPredict(
 	ctx context.Context,
 	routeID int,
-	observedDate, departDate time.Time,
-	stops int16,
-	priceNow float64,
-	requestedHorizon int,
+	flight domain.LatestPrice,
+	requestedHorizon, effectiveHorizon int,
 	payload []byte,
 ) (domain.Prediction, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/predict", bytes.NewReader(payload))
@@ -185,8 +170,9 @@ func (c *HTTPClient) doPredict(
 	if parsed.PDrop < 0 || parsed.PDrop > 1 {
 		return domain.Prediction{}, false, fmt.Errorf("invalid p_drop: %v", parsed.PDrop)
 	}
-	if parsed.HorizonDays <= 0 {
-		parsed.HorizonDays = requestedHorizon
+	// The service echoes the effective window it used; fall back to ours if an older service does not.
+	if parsed.EffectiveHorizonDays <= 0 || parsed.EffectiveHorizonDays > requestedHorizon {
+		parsed.EffectiveHorizonDays = effectiveHorizon
 	}
 	if parsed.ModelName == "" {
 		parsed.ModelName = "baseline-v1"
@@ -198,15 +184,16 @@ func (c *HTTPClient) doPredict(
 	}
 
 	return domain.Prediction{
-		PredictedAt:   time.Now().UTC(),
-		ModelName:     parsed.ModelName,
-		ObservedDate:  observedDate,
-		RouteID:       routeID,
-		DepartDate:    departDate,
-		Stops:         stops,
-		PriceNow:      priceNow,
-		HorizonDays:   parsed.HorizonDays,
-		PDrop:         parsed.PDrop,
-		DropPredicted: dropPredicted,
+		PredictedAt:          time.Now().UTC(),
+		ModelName:            parsed.ModelName,
+		ObservedDate:         flight.ObservedDate,
+		RouteID:              routeID,
+		DepartDate:           flight.DepartDate,
+		Stops:                flight.Stops,
+		PriceNow:             flight.Price,
+		HorizonDays:          requestedHorizon,
+		EffectiveHorizonDays: parsed.EffectiveHorizonDays,
+		PDrop:                parsed.PDrop,
+		DropPredicted:        dropPredicted,
 	}, false, nil
 }

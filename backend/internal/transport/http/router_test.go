@@ -41,6 +41,18 @@ type memStore struct {
 	pingErr     error
 	mlPred      domain.Prediction
 	mlErr       error
+	// ML call bookkeeping + a controllable clock (nil = real time)
+	mlCalls         int
+	mlLastRequested int
+	mlLastEffective int
+	clock           func() time.Time
+}
+
+func (m *memStore) now() time.Time {
+	if m.clock != nil {
+		return m.clock()
+	}
+	return time.Now().UTC()
 }
 
 func newMemStore() *memStore {
@@ -280,6 +292,55 @@ func (a routeRepoAdapter) ListLatestPrices(_ context.Context, routeID int, limit
 	return out, nil
 }
 
+func (a routeRepoAdapter) GetCheapestLatestPrice(_ context.Context, routeID int, departDate time.Time, stops *int16) (domain.LatestPrice, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var best *domain.LatestPrice
+	for _, lp := range a.latest {
+		if lp.RouteID != routeID || !lp.DepartDate.Equal(domain.DateOnly(departDate)) || (stops != nil && lp.Stops != *stops) {
+			continue
+		}
+		cp := lp
+		if best == nil || cp.Price < best.Price {
+			best = &cp
+		}
+	}
+	if best == nil {
+		return domain.LatestPrice{}, domain.ErrNotFound
+	}
+	return *best, nil
+}
+
+func (a routeRepoAdapter) ListAvailableDates(_ context.Context, routeID int, after time.Time) ([]domain.AvailableDate, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	cheapest := map[string]domain.AvailableDate{}
+	for _, lp := range a.latest {
+		if lp.RouteID != routeID || !lp.DepartDate.After(after) {
+			continue
+		}
+		key := lp.DepartDate.Format("2006-01-02")
+		if cur, ok := cheapest[key]; !ok || lp.Price < cur.MinPrice {
+			cheapest[key] = domain.AvailableDate{DepartDate: lp.DepartDate, Stops: lp.Stops, MinPrice: lp.Price, Currency: lp.Currency, Airline: lp.Airline, ObservedDate: lp.ObservedDate}
+		}
+	}
+	var out []domain.AvailableDate
+	for _, d := range cheapest {
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+func (a routeRepoAdapter) ListRouteDaySnapshots(_ context.Context, routeID int, limit int) ([]domain.PriceSnapshot, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	snaps := a.snapshots[routeID]
+	if len(snaps) > limit {
+		snaps = snaps[:limit]
+	}
+	return append([]domain.PriceSnapshot(nil), snaps...), nil
+}
+
 func (a routeRepoAdapter) ListPriceHistory(_ context.Context, routeID int, _ *time.Time, _ *int16, limit int) ([]domain.PriceSnapshot, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -340,15 +401,21 @@ func (a predRepoAdapter) Create(_ context.Context, p domain.Prediction) (domain.
 		}
 	}
 	p.DropPredicted = p.PDrop >= 0.5
+	if p.EffectiveHorizonDays == 0 {
+		p.EffectiveHorizonDays = p.HorizonDays
+	}
 	a.predictions[p.RouteID] = append(a.predictions[p.RouteID], p)
 	return p, nil
 }
 
-func (a predRepoAdapter) GetLatestByRouteID(_ context.Context, routeID int, horizonDays *int) (domain.Prediction, error) {
+func (a predRepoAdapter) GetLatest(_ context.Context, routeID int, departDate *time.Time, horizonDays *int) (domain.Prediction, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	preds := a.predictions[routeID]
 	for i := len(preds) - 1; i >= 0; i-- {
+		if departDate != nil && !preds[i].DepartDate.Equal(domain.DateOnly(*departDate)) {
+			continue
+		}
 		if horizonDays == nil || preds[i].HorizonDays == *horizonDays {
 			return preds[i], nil
 		}
@@ -356,12 +423,24 @@ func (a predRepoAdapter) GetLatestByRouteID(_ context.Context, routeID int, hori
 	return domain.Prediction{}, domain.ErrNotFound
 }
 
+// latestPredictionFor mirrors the SQL of the alert listing: newest prediction of (route, date, horizon).
+func (a *memStore) latestPredictionFor(routeID int, depart time.Time, horizon int) *domain.Prediction {
+	preds := a.predictions[routeID]
+	for i := len(preds) - 1; i >= 0; i-- {
+		if preds[i].DepartDate.Equal(depart) && preds[i].HorizonDays == horizon {
+			p := preds[i]
+			return &p
+		}
+	}
+	return nil
+}
+
 type alertRepoAdapter struct{ *memStore }
 
 func (a alertRepoAdapter) Upsert(_ context.Context, alert domain.WatchlistAlert) (domain.WatchlistAlert, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	key := fmt.Sprintf("%s:%d", alert.UserID.String(), alert.RouteID)
+	key := fmt.Sprintf("%s:%d:%s:%d", alert.UserID.String(), alert.RouteID, alert.DepartDate.Format("2006-01-02"), alert.HorizonDays)
 	now := time.Now().UTC()
 	if existing, ok := a.alerts[key]; ok {
 		alert.ID = existing.ID
@@ -388,25 +467,23 @@ func (a alertRepoAdapter) ListByUser(_ context.Context, userID uuid.UUID) ([]dom
 		}
 		st := domain.AlertStatus{Alert: al, Route: r}
 		for _, lp := range a.latest {
-			if lp.RouteID == r.RouteID {
+			if lp.RouteID == r.RouteID && lp.DepartDate.Equal(al.DepartDate) {
 				cp := lp
-				st.LatestPrice = &cp
-				break
+				if st.LatestPrice == nil || cp.Price < st.LatestPrice.Price {
+					st.LatestPrice = &cp
+				}
 			}
 		}
-		if preds := a.predictions[r.RouteID]; len(preds) > 0 {
-			p := preds[len(preds)-1]
-			st.LatestPrediction = &p
-		}
+		st.LatestPrediction = a.latestPredictionFor(r.RouteID, al.DepartDate, al.HorizonDays)
 		out = append(out, st)
 	}
 	return out, nil
 }
 
-func (a alertRepoAdapter) DeleteByUserAndRoute(_ context.Context, userID uuid.UUID, routeID int) error {
+func (a alertRepoAdapter) DeleteByUserFlight(_ context.Context, userID uuid.UUID, routeID int, departDate time.Time, horizonDays int) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	key := fmt.Sprintf("%s:%d", userID.String(), routeID)
+	key := fmt.Sprintf("%s:%d:%s:%d", userID.String(), routeID, departDate.Format("2006-01-02"), horizonDays)
 	if _, ok := a.alerts[key]; !ok {
 		return domain.ErrNotFound
 	}
@@ -416,24 +493,23 @@ func (a alertRepoAdapter) DeleteByUserAndRoute(_ context.Context, userID uuid.UU
 
 type mlAdapter struct{ *memStore }
 
-func (a mlAdapter) Predict(_ context.Context, route domain.TrackedRoute, latest *domain.LatestPrice, _ []domain.PriceSnapshot, horizonDays int) (domain.Prediction, error) {
+func (a mlAdapter) Predict(_ context.Context, route domain.TrackedRoute, flight domain.LatestPrice, _ []domain.PriceSnapshot, requestedHorizon, effectiveHorizon int) (domain.Prediction, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.mlCalls++
+	a.mlLastRequested, a.mlLastEffective = requestedHorizon, effectiveHorizon
 	if a.mlErr != nil {
 		return domain.Prediction{}, a.mlErr
 	}
 	p := a.mlPred
 	p.RouteID = route.RouteID
-	p.PredictedAt = time.Now().UTC()
-	p.ObservedDate = time.Now().UTC()
-	if horizonDays > 0 {
-		p.HorizonDays = horizonDays
-	}
-	if latest != nil {
-		p.DepartDate = latest.DepartDate
-		p.Stops = latest.Stops
-		p.PriceNow = latest.Price
-	} else {
-		p.DepartDate = time.Now().UTC().AddDate(0, 0, 30)
-	}
+	p.PredictedAt = a.now()
+	p.ObservedDate = domain.DateOnly(a.now())
+	p.HorizonDays = requestedHorizon
+	p.EffectiveHorizonDays = effectiveHorizon
+	p.DepartDate = flight.DepartDate
+	p.Stops = flight.Stops
+	p.PriceNow = flight.Price
 	return p, nil
 }
 
@@ -469,8 +545,8 @@ func setupTestRouter(t *testing.T, authRPS float64, authBurst int) (http.Handler
 
 	authSvc := service.NewAuthService(store, tokenRepoAdapter{store}, jwtMgr)
 	accountSvc := service.NewAccountService(store, tokenRepoAdapter{store})
-	ticketSvc := service.NewTicketService(routeRepoAdapter{store}, predRepoAdapter{store}, mlAdapter{store}, cfg.MaxAnalyzedFlights)
-	alertSvc := service.NewAlertService(alertRepoAdapter{store}, routeRepoAdapter{store})
+	ticketSvc := service.NewTicketService(routeRepoAdapter{store}, predRepoAdapter{store}, mlAdapter{store}, cfg.MaxAnalyzedFlights, service.WithClock(store.now))
+	alertSvc := service.NewAlertService(alertRepoAdapter{store}, routeRepoAdapter{store}, ticketSvc, service.WithAlertClock(store.now))
 
 	router, err := transport.NewRouter(transport.RouterDeps{
 		Config:     cfg,
@@ -512,6 +588,7 @@ func doReq(t *testing.T, h http.Handler, method, path string, body any, headers 
 }
 
 func TestFullMVPFlowAndMVPLimit(t *testing.T) {
+	departDate := time.Now().UTC().AddDate(0, 0, 45).Format("2006-01-02") // 45 days ahead, always in the future
 	router, store := setupTestRouter(t, 50, 50)
 
 	// 1. Health & Readiness + Security Headers
@@ -639,7 +716,7 @@ func TestFullMVPFlowAndMVPLimit(t *testing.T) {
 
 	// 5. End users cannot inject price snapshots directly; only internal scraper endpoint accepts them
 	res = doReq(t, router, http.MethodPost, "/api/v1/tickets/"+firstRouteIDStr+"/snapshots", map[string]any{
-		"depart_date": "2027-01-15",
+		"depart_date": departDate,
 		"stops":       0,
 		"price":       1.0,
 		"currency":    "RUB",
@@ -661,7 +738,7 @@ func TestFullMVPFlowAndMVPLimit(t *testing.T) {
 	// Internal scraper snapshot + ML prediction ingestion
 	res = doReq(t, router, http.MethodPost, "/api/v1/internal/snapshots", map[string]any{
 		"route_id":      firstRouteID,
-		"depart_date":   "2027-01-15",
+		"depart_date":   departDate,
 		"stops":         0,
 		"price":         9500.50,
 		"currency":      "RUB",
@@ -674,7 +751,7 @@ func TestFullMVPFlowAndMVPLimit(t *testing.T) {
 
 	res = doReq(t, router, http.MethodPost, "/api/v1/internal/predictions", map[string]any{
 		"route_id":     firstRouteID,
-		"depart_date":  "2027-01-15",
+		"depart_date":  departDate,
 		"stops":        0,
 		"price_now":    9500.50,
 		"horizon_days": 60,
@@ -687,7 +764,7 @@ func TestFullMVPFlowAndMVPLimit(t *testing.T) {
 
 	res = doReq(t, router, http.MethodPost, "/api/v1/internal/predictions", map[string]any{
 		"route_id":     firstRouteID,
-		"depart_date":  "2027-01-15",
+		"depart_date":  departDate,
 		"stops":        0,
 		"price_now":    9500.50,
 		"horizon_days": 60,
@@ -700,6 +777,23 @@ func TestFullMVPFlowAndMVPLimit(t *testing.T) {
 
 	// 6. Alerts (Watchlist) triggered evaluation
 	res = doReq(t, router, http.MethodPut, "/api/v1/alerts/"+firstRouteIDStr, map[string]any{
+		"min_probability": 0.75,
+		"is_enabled":      true,
+	}, authHeader)
+	if res.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400: an alert must name a flight date and a horizon, got %d: %s", res.Code, res.Body.String())
+	}
+	res = doReq(t, router, http.MethodPut, "/api/v1/alerts/"+firstRouteIDStr, map[string]any{
+		"depart_date":     departDate,
+		"horizon_days":    90,
+		"min_probability": 0.75,
+	}, authHeader)
+	if res.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for a horizon without a model (90), got %d: %s", res.Code, res.Body.String())
+	}
+	res = doReq(t, router, http.MethodPut, "/api/v1/alerts/"+firstRouteIDStr, map[string]any{
+		"depart_date":     departDate,
+		"horizon_days":    60,
 		"min_probability": 0.75,
 		"is_enabled":      true,
 	}, authHeader)
@@ -718,31 +812,160 @@ func TestFullMVPFlowAndMVPLimit(t *testing.T) {
 	if len(alertsResp.Alerts) != 1 || !alertsResp.Alerts[0].Triggered {
 		t.Fatalf("expected 1 triggered alert, got %+v", alertsResp.Alerts)
 	}
+	// 45 days to departure, 60 requested -> the window is cut at the departure date
+	if a := alertsResp.Alerts[0]; a.DaysToDeparture != 45 || a.EffectiveHorizonDays != 45 || a.Alert.HorizonDays != 60 {
+		t.Fatalf("expected days=45 effective=45 horizon=60, got days=%d effective=%d horizon=%d", a.DaysToDeparture, a.EffectiveHorizonDays, a.Alert.HorizonDays)
+	}
 
-	// 7. Refresh prediction via ML client (default 60d & custom 7d) & check ticket details
-	res = doReq(t, router, http.MethodPost, "/api/v1/tickets/"+firstRouteIDStr+"/prediction/refresh", nil, authHeader)
-	if res.Code != http.StatusOK {
-		t.Fatalf("expected 200 on prediction refresh, got %d: %s", res.Code, res.Body.String())
-	}
-	res = doReq(t, router, http.MethodPost, "/api/v1/tickets/"+firstRouteIDStr+"/prediction/refresh", map[string]any{
-		"horizon_days": 7,
-	}, authHeader)
-	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"horizon_days":7`) {
-		t.Fatalf("expected 200 with horizon_days=7, got %d: %s", res.Code, res.Body.String())
-	}
-	res = doReq(t, router, http.MethodPost, "/api/v1/tickets/"+firstRouteIDStr+"/prediction/refresh", map[string]any{
-		"horizon_days": 400,
-	}, authHeader)
+	// 7. Refresh prediction for ONE flight (route + departure date + horizon) via the ML client
+	refreshURL := "/api/v1/tickets/" + firstRouteIDStr + "/prediction/refresh"
+	res = doReq(t, router, http.MethodPost, refreshURL, nil, authHeader)
 	if res.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 on out-of-range horizon_days, got %d", res.Code)
+		t.Fatalf("expected 400 without depart_date, got %d: %s", res.Code, res.Body.String())
 	}
-	res = doReq(t, router, http.MethodGet, "/api/v1/tickets/"+firstRouteIDStr+"?horizon_days=60", nil, authHeader)
+	// early stopping: 60 requested, flight leaves in 45 days -> effective window is 45
+	res = doReq(t, router, http.MethodPost, refreshURL, map[string]any{"depart_date": departDate, "horizon_days": 60}, authHeader)
+	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"horizon_days":60`) || !strings.Contains(res.Body.String(), `"effective_horizon_days":45`) {
+		t.Fatalf("expected 200 with horizon 60 / effective 45, got %d: %s", res.Code, res.Body.String())
+	}
+	// default horizon when omitted (60)
+	res = doReq(t, router, http.MethodPost, refreshURL, map[string]any{"depart_date": departDate}, authHeader)
 	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"horizon_days":60`) {
-		t.Fatalf("expected ticket details with 60d prediction, got %d: %s", res.Code, res.Body.String())
+		t.Fatalf("expected default horizon 60, got %d: %s", res.Code, res.Body.String())
 	}
-	res = doReq(t, router, http.MethodGet, "/api/v1/tickets/"+firstRouteIDStr+"?horizon_days=7", nil, authHeader)
+	res = doReq(t, router, http.MethodPost, refreshURL, map[string]any{"depart_date": departDate, "horizon_days": 7}, authHeader)
+	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"horizon_days":7`) || !strings.Contains(res.Body.String(), `"effective_horizon_days":7`) {
+		t.Fatalf("expected 200 with horizon 7 / effective 7, got %d: %s", res.Code, res.Body.String())
+	}
+	// only horizons that have a model are accepted
+	for _, bad := range []int{400, 90, 5, -1} {
+		res = doReq(t, router, http.MethodPost, refreshURL, map[string]any{"depart_date": departDate, "horizon_days": bad}, authHeader)
+		if res.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for horizon_days=%d, got %d", bad, res.Code)
+		}
+	}
+	// departed / same-day / unparsable dates and dates without prices
+	for _, bad := range []string{
+		time.Now().UTC().AddDate(0, 0, -3).Format("2006-01-02"),
+		time.Now().UTC().Format("2006-01-02"),
+		"nope",
+		time.Now().UTC().AddDate(0, 0, 10).Format("2006-01-02"), // no offer collected for that date
+	} {
+		res = doReq(t, router, http.MethodPost, refreshURL, map[string]any{"depart_date": bad, "horizon_days": 7}, authHeader)
+		if res.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for depart_date=%q, got %d: %s", bad, res.Code, res.Body.String())
+		}
+	}
+
+	// details for a flight: selected flight + prediction of exactly that date and horizon
+	res = doReq(t, router, http.MethodGet, "/api/v1/tickets/"+firstRouteIDStr+"?depart_date="+departDate+"&horizon_days=60", nil, authHeader)
+	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"selected_flight"`) ||
+		!strings.Contains(res.Body.String(), `"effective_horizon_days":45`) || !strings.Contains(res.Body.String(), `"days_to_departure":45`) {
+		t.Fatalf("expected flight details (selected_flight, days=45, effective=45), got %d: %s", res.Code, res.Body.String())
+	}
+	res = doReq(t, router, http.MethodGet, "/api/v1/tickets/"+firstRouteIDStr+"?depart_date="+departDate+"&horizon_days=7", nil, authHeader)
 	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"horizon_days":7`) {
 		t.Fatalf("expected ticket details with 7d prediction, got %d: %s", res.Code, res.Body.String())
+	}
+	// a prediction of another departure date must not leak into this flight's details
+	res = doReq(t, router, http.MethodGet, "/api/v1/tickets/"+firstRouteIDStr+"?depart_date="+time.Now().UTC().AddDate(0, 0, 20).Format("2006-01-02")+"&horizon_days=7", nil, authHeader)
+	if res.Code != http.StatusOK || strings.Contains(res.Body.String(), `"latest_prediction"`) {
+		t.Fatalf("expected no prediction for another date, got %d: %s", res.Code, res.Body.String())
+	}
+	res = doReq(t, router, http.MethodGet, "/api/v1/tickets/"+firstRouteIDStr+"?horizon_days=90", nil, authHeader)
+	if res.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for horizon_days=90 in details, got %d", res.Code)
+	}
+
+	// available dates feed the date picker
+	res = doReq(t, router, http.MethodGet, "/api/v1/tickets/"+firstRouteIDStr+"/available-dates", nil, authHeader)
+	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), departDate) || !strings.Contains(res.Body.String(), `"allowed_horizons":[7,14,30,60]`) {
+		t.Fatalf("expected available dates incl. %s, got %d: %s", departDate, res.Code, res.Body.String())
+	}
+
+	// 8. delete the alert: it is identified by route + date + horizon
+	res = doReq(t, router, http.MethodDelete, "/api/v1/alerts/"+firstRouteIDStr+"?depart_date="+departDate+"&horizon_days=14", nil, authHeader)
+	if res.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for another horizon of the same flight, got %d", res.Code)
+	}
+	res = doReq(t, router, http.MethodDelete, "/api/v1/alerts/"+firstRouteIDStr+"?depart_date="+departDate+"&horizon_days=60", nil, authHeader)
+	if res.Code != http.StatusOK {
+		t.Fatalf("expected 200 on alert delete, got %d: %s", res.Code, res.Body.String())
+	}
+}
+
+// TestAlertWindowShrinksAsDepartureApproaches covers the alert lifecycle of one flight: the effective window
+// is min(horizon, days to departure), so the alert moves to a shorter-horizon model as the flight gets closer,
+// predictions are re-scored on a new day, and the alert expires once the flight has left.
+func TestAlertWindowShrinksAsDepartureApproaches(t *testing.T) {
+	depart := domain.DateOnly(time.Now().UTC().AddDate(0, 0, 40))
+	now := depart.AddDate(0, 0, -11).Add(10 * time.Hour) // 11 days before departure
+	store := newMemStore()
+	store.clock = func() time.Time { return now }
+	store.mlPred = domain.Prediction{PDrop: 0.2, ModelName: "gb-test"}
+
+	store.routes[1] = domain.TrackedRoute{RouteID: 1, Origin: "LED", Destination: "SVO", IsActive: true}
+	store.latest["1:flight"] = domain.LatestPrice{RouteID: 1, DepartDate: depart, Price: 5000, Currency: "RUB"}
+
+	ticketSvc := service.NewTicketService(routeRepoAdapter{store}, predRepoAdapter{store}, mlAdapter{store}, 5, service.WithClock(store.now))
+	alertSvc := service.NewAlertService(alertRepoAdapter{store}, routeRepoAdapter{store}, ticketSvc, service.WithAlertClock(store.now))
+	ctx := context.Background()
+	user := uuid.New()
+	if _, err := alertSvc.UpsertAlert(ctx, service.UpsertAlertInput{
+		UserID: user, RouteID: 1, DepartDate: depart.Format("2006-01-02"), HorizonDays: 14, MinProbability: 0.7, IsEnabled: true,
+	}); err != nil {
+		t.Fatalf("upsert alert: %v", err)
+	}
+
+	list := func() domain.AlertStatus {
+		items, err := alertSvc.ListAlerts(ctx, user)
+		if err != nil || len(items) != 1 {
+			t.Fatalf("list alerts: %v %+v", err, items)
+		}
+		return items[0]
+	}
+
+	// day -11: 14 requested, 11 left -> window 11 (nearest model is the 14d one)
+	st := list()
+	if st.DaysToDeparture != 11 || st.EffectiveHorizonDays != 11 || st.Alert.HorizonDays != 14 || st.Expired {
+		t.Fatalf("day -11: unexpected status %+v", st)
+	}
+	if store.mlCalls != 1 || store.mlLastRequested != 14 || store.mlLastEffective != 11 {
+		t.Fatalf("day -11: expected 1 ML call (14 -> 11), got calls=%d requested=%d effective=%d", store.mlCalls, store.mlLastRequested, store.mlLastEffective)
+	}
+	if st.LatestPrediction == nil || st.LatestPrediction.EffectiveHorizonDays != 11 {
+		t.Fatalf("day -11: prediction must carry the effective window, got %+v", st.LatestPrediction)
+	}
+
+	// same day again: the prediction is fresh, no new ML call
+	list()
+	if store.mlCalls != 1 {
+		t.Fatalf("expected the fresh prediction to be reused, got %d ML calls", store.mlCalls)
+	}
+
+	// next day (10 days left): re-scored with window 10 (the ML service now answers with the 7d model)
+	now = now.AddDate(0, 0, 1)
+	st = list()
+	if st.DaysToDeparture != 10 || st.EffectiveHorizonDays != 10 || store.mlCalls != 2 || store.mlLastEffective != 10 {
+		t.Fatalf("day -10: expected re-score with window 10, got status=%+v calls=%d effective=%d", st, store.mlCalls, store.mlLastEffective)
+	}
+
+	// a failing ML service must not break the listing; the old prediction stays visible
+	store.mlErr = errors.New("ml down")
+	now = now.AddDate(0, 0, 1)
+	st = list()
+	if st.LatestPrediction == nil || st.EffectiveHorizonDays != 9 {
+		t.Fatalf("day -9 with ML down: expected the stale prediction and window 9, got %+v", st)
+	}
+	store.mlErr = nil
+
+	// departure day: expired, never triggered, never re-scored
+	calls := store.mlCalls
+	store.mlPred.PDrop = 0.99
+	now = depart.Add(8 * time.Hour)
+	st = list()
+	if !st.Expired || st.Triggered || store.mlCalls != calls {
+		t.Fatalf("departure day: expected expired alert without ML call, got %+v (calls %d -> %d)", st, calls, store.mlCalls)
 	}
 }
 

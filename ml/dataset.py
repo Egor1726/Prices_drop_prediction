@@ -10,6 +10,10 @@ cheapest offer. An observation at time ``t`` with price ``p`` gets
     y = 0  if there are later runs inside the window but none is cheap enough
     NaN    if there is no later run at all (right-censored, dropped for training)
 
+Early stopping: the window ends at the departure date, so for a flight that leaves in 31 days a 60-day
+horizon only looks 31 days ahead (see ``add_target``). The same cut is applied at serving time by
+``ml.features.effective_horizon`` and exposed to the model as ``window_days`` / ``window_truncated``.
+
 ``until`` simulates "now": runs after that moment are invisible, which is how the
 time-based split avoids using test-period prices to label training rows.
 """
@@ -18,7 +22,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from ml.features import row_features, to_frame
+from Prices_drop_prediction.ml.features import row_features, to_frame
 
 DROP_PCT = 0.05
 HORIZON_DAYS = 60
@@ -77,7 +81,7 @@ def add_target(runs: pd.DataFrame, horizon_days: int = HORIZON_DAYS, drop_pct: f
     return runs
 
 
-def add_features(runs: pd.DataFrame) -> pd.DataFrame:
+def add_features(runs: pd.DataFrame, horizon_days: int = HORIZON_DAYS) -> pd.DataFrame:
     """Feature rows built with ml.features.row_features (same code as at serving time)."""
     runs = runs.sort_values(FLIGHT_KEY + ["run_time"]).reset_index(drop=True)
     runs["obs_date"] = runs["run_time"].dt.date
@@ -101,6 +105,7 @@ def add_features(runs: pd.DataFrame) -> pd.DataFrame:
                 obs_date=r.obs_date,
                 flight_history=hist[(r.route, r.depart_date, r.transfers)],
                 same_day_route_prices=same_run[(r.route, r.run_id)],
+                horizon_days=horizon_days,
             )
         )
     feats = to_frame(rows)
@@ -117,7 +122,7 @@ def build_dataset(
     raw = load_observations(csv_path)
     if until is not None:
         raw = raw[raw["fetched_at"] <= pd.Timestamp(until)]
-    runs = add_features(add_target(to_flight_runs(raw), horizon_days=horizon_days, drop_pct=drop_pct))
+    runs = add_features(add_target(to_flight_runs(raw), horizon_days=horizon_days, drop_pct=drop_pct), horizon_days)
     if drop_unlabeled:
         runs = runs[runs[TARGET].notna()].copy()
         runs[TARGET] = runs[TARGET].astype(int)

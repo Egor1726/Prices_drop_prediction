@@ -49,7 +49,9 @@ docker compose up --build -d
 
 При старте `pdp_backend` автоматически:
 1. Дожидается готовности `pdp_postgres` (healthcheck `pg_isready` + ретраи подключения).
-2. Идемпотентно применяет встроенную миграцию `001_init.sql` (таблицы `airports`, `tracked_route`, `price_snapshot`, `latest_price`, `predictions_log`, `users`, `refresh_tokens`, `watchlist_alerts` и др.).
+2. Идемпотентно применяет встроенные миграции (`001_init.sql` — таблицы `airports`, `tracked_route`, `price_snapshot`, `latest_price`, `predictions_log`, `users`, `refresh_tokens`, `watchlist_alerts` и др.; `002_more_airports.sql`; `003_flight_level_predictions.sql`).
+
+> **Обновление существующей БД и миграция `003`.** Прогнозы и алерты теперь относятся к конкретному рейсу (маршрут + дата вылета) и горизонту. Миграция добавляет `predictions_log.effective_horizon_days` (старые строки получают значение `horizon_days`) и индекс по рейсу, а в `watchlist_alerts` — `depart_date` и `horizon_days`. Прежние алерты были привязаны только к маршруту, без даты рейса, поэтому **миграция удаляет все существующие алерты** — пользователям нужно создать их заново, указав дату вылета и период. Если алерты нужно сохранить, сделайте выгрузку таблицы `watchlist_alerts` до обновления.
 
 ### Проверка работоспособности
 
@@ -82,7 +84,8 @@ curl -f http://localhost:3000/readyz
 | `INTERNAL_API_KEY` | **Да в prod (>= 24 симв.)** | dev-заглушка в compose | Ключ доступа для `/api/v1/internal/*` (ML и сборщик) |
 | `ALLOWED_ORIGINS` | Нет | `http://localhost:3000,http://localhost:5173` | Белый список CORS через запятую |
 | `ML_SERVICE_URL` | Для Pull ML | `""` | URL Python ML-сервиса (доступный из контейнера) |
-| `DEFAULT_HORIZON_DAYS` | Нет | `60` | Период прогноза по умолчанию в днях (`1..365`), если клиент не передал `horizon_days` |
+| `DEFAULT_HORIZON_DAYS` | Нет | `60` | Период прогноза по умолчанию в днях, если клиент не передал `horizon_days`. Должен входить в `ALLOWED_HORIZON_DAYS` |
+| `ALLOWED_HORIZON_DAYS` | Нет | `7,14,30,60` | Допустимые периоды прогноза (дни, через запятую, каждый `1..365`). Должны совпадать с горизонтами обученных моделей в `ml/artifacts/registry.json` — для каждого горизонта своя модель. Любой другой `horizon_days` → `400` |
 | `MAX_ANALYZED_FLIGHTS` | Нет | `5` | Лимит активных маршрутов в MVP (допустимо `1..5`) |
 | `SERVER_ADDR` | Задаёт Compose | `:8080` | Внутренний адрес HTTP-сервера |
 | `DATABASE_URL` | Задаёт Compose | Формируется из `POSTGRES_*` | Строка подключения к `postgres:5432` в сети модуля |
@@ -191,11 +194,20 @@ curl -s -X POST http://localhost:8080/api/v1/tickets \
 curl -s http://localhost:8080/api/v1/tickets \
   -H "Authorization: Bearer <ACCESS_TOKEN>"
 
-# 5. Настройка алерта. Подставьте route_id из ответа создания вместо 1
+# 5. Даты вылета с ценами (для календаря) и прогноз для выбранного рейса.
+#    horizon_days — только 7, 14, 30 или 60; depart_date — дата из списка выше.
+curl -s http://localhost:8080/api/v1/tickets/1/available-dates \
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
+curl -s -X POST http://localhost:8080/api/v1/tickets/1/prediction/refresh \
+  -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"depart_date":"2027-01-15","horizon_days":30}'
+
+# 6. Настройка алерта на рейс. Подставьте route_id из ответа создания вместо 1
 curl -s -X PUT http://localhost:8080/api/v1/alerts/1 \
   -H "Authorization: Bearer <ACCESS_TOKEN>" \
   -H "Content-Type: application/json" \
-  -d '{"target_price":2500,"min_probability":0.7,"is_enabled":true}'
+  -d '{"depart_date":"2027-01-15","horizon_days":30,"target_price":2500,"min_probability":0.7,"is_enabled":true}'
 ```
 
 ---

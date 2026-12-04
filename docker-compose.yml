@@ -66,6 +66,7 @@ services:
       INTERNAL_API_KEY: ${INTERNAL_API_KEY:-dev-internal-ml-api-key-24chars}
       ML_SERVICE_URL: http://ml-service:8000
       DEFAULT_HORIZON_DAYS: ${DEFAULT_HORIZON_DAYS:-60}
+      ALLOWED_HORIZON_DAYS: ${ALLOWED_HORIZON_DAYS:-7,14,30,60}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:5173}
       MAX_ANALYZED_FLIGHTS: ${MAX_ANALYZED_FLIGHTS:-5}
     healthcheck:
