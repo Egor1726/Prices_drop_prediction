@@ -1,3 +1,4 @@
+# Aviasales data fetching script
 from __future__ import annotations
 
 import argparse
