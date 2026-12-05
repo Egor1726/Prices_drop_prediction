@@ -99,3 +99,6 @@ curl -f http://localhost:8080/readyz
 Последняя вкладка - это аккаунт пользователя, где он может поменять пароль при необходимости.
 
 ![img](performance_demo/account.jpg)
+
+## Project Notes
+Setup and environment notes.
